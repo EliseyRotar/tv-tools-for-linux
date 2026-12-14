@@ -48,6 +48,33 @@ fi
 
 echo -e "${C}TV Tools for Linux - installer${N}  (app dir: $APP_DIR)"
 
+TOOLS_DIR="$APP_DIR/tools"
+install_scrcpy() {
+    local arch url tag name tmp
+    arch="$(uname -m)"
+    if [ "$arch" != "x86_64" ]; then
+        warn "No official static scrcpy build for $arch; skipping (screen mirroring disabled)."; return 0
+    fi
+    url="$(curl -fsSL -o /dev/null -w '%{url_effective}' https://github.com/Genymobile/scrcpy/releases/latest)" \
+        || { warn "Could not query latest scrcpy release; skipping."; return 0; }
+    tag="${url##*/}"
+    case "$tag" in v[0-9]*) ;; *) warn "Unexpected scrcpy tag '$tag'; skipping."; return 0 ;; esac
+    name="scrcpy-linux-x86_64-$tag"
+    if [ -x "$TOOLS_DIR/$name/scrcpy" ]; then
+        ok "scrcpy $tag already installed"
+    else
+        mkdir -p "$TOOLS_DIR"; tmp="$(mktemp -d)"
+        if curl -fL --retry 3 -o "$tmp/scrcpy.tar.gz" "https://github.com/Genymobile/scrcpy/releases/download/$tag/$name.tar.gz" \
+           && tar xf "$tmp/scrcpy.tar.gz" -C "$TOOLS_DIR" && [ -x "$TOOLS_DIR/$name/scrcpy" ]; then
+            ok "scrcpy $tag installed in $TOOLS_DIR/$name"
+        else
+            warn "scrcpy download/extract failed; skipping."; rm -rf "$tmp"; return 0
+        fi
+        rm -rf "$tmp"
+    fi
+    ln -sfn "$name" "$TOOLS_DIR/scrcpy"
+}
+
 # 1. Distro / package manager
 info "[1/6] Detecting distribution"
 [ -f /etc/os-release ] && . /etc/os-release || true
@@ -69,14 +96,15 @@ ok "${PRETTY_NAME:-unknown} (package manager: $PM)"
 info "[2/6] Installing system packages (sudo)"
 case "$PM" in
     apt)    sudo apt-get update -y
-            sudo apt-get install -y python3 python3-venv python3-pip adb scrcpy git curl ;;
-    dnf)    sudo dnf install -y python3 python3-pip android-tools scrcpy git curl ;;
-    pacman) sudo pacman -S --needed --noconfirm python python-pip android-tools scrcpy git curl ;;
-    zypper) sudo zypper --non-interactive install python3 python3-pip android-tools scrcpy git curl ;;
+            sudo apt-get install -y python3 python3-venv python3-pip adb git curl ;;
+    dnf)    sudo dnf install -y python3 python3-pip android-tools git curl ;;
+    pacman) sudo pacman -S --needed --noconfirm python python-pip android-tools git curl ;;
+    zypper) sudo zypper --non-interactive install python3 python3-pip android-tools git curl ;;
 esac
 command -v adb >/dev/null || die "adb is still missing after install."
-command -v scrcpy >/dev/null || warn "scrcpy not available in your repos; screen mirroring will be disabled."
 ok "System packages ready"
+info "Installing latest scrcpy (official release)"
+install_scrcpy
 
 # 3. Python check + venv
 info "[3/6] Creating virtual environment"
@@ -105,6 +133,7 @@ cat > "$LAUNCHER" <<EOF
 #!/usr/bin/env bash
 DIR="$APP_DIR"
 export HOME="\$DIR/data-home"
+export PATH="\$DIR/tools/scrcpy:\$PATH"
 exec "\$DIR/tv-tools-venv/bin/python" "\$DIR/android-tv-tools.py" "\$@"
 EOF
 chmod +x "$LAUNCHER"
@@ -134,6 +163,7 @@ Type=simple
 WorkingDirectory=$APP_DIR
 Environment=HOME=$DATA_HOME
 Environment=PYTHONUNBUFFERED=1
+Environment=PATH=$TOOLS_DIR/scrcpy:/usr/local/bin:/usr/bin:/bin
 ExecStartPre=-/usr/bin/env adb start-server
 ExecStart=$VENV_DIR/bin/python $APP_DIR/android-tv-tools.py --web --host $HOST --port $PORT
 Restart=on-failure
