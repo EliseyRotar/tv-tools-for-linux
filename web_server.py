@@ -230,7 +230,7 @@ class WebServer:
             
             data = request.get_json()
             ip_address = data.get('ip_address')
-            port = data.get('port', 5555)
+            port = int(data.get('port') or 5555)
             
             if not ip_address:
                 return jsonify({'success': False, 'error': 'IP address required'}), 400
@@ -1703,7 +1703,7 @@ class WebServer:
                 return jsonify({'success': False, 'error': 'No device connected'}), 400
             
             data = request.get_json()
-            port = data.get('port', 5555)
+            port = int(data.get('port') or 5555)
             
             if not self.wireless_adb:
                 self.wireless_adb = WirelessADB(self.adb, self.logger)
