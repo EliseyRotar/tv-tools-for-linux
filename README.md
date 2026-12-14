@@ -120,7 +120,37 @@ git clone https://github.com/EliseyRotar/tv-tools-for-linux.git
 cd tv-tools-for-linux
 ```
 
-### 2. Run
+### 2. Install (recommended)
+
+```bash
+chmod +x install.sh
+./install.sh
+```
+
+Run it as your normal user; `sudo` is requested only for system packages. Everything else stays inside the project folder:
+
+- a Python virtual environment in `tv-tools-venv/` (from `requirements-web.txt`)
+- config, Web UI credentials and ADB keys in `data-home/`
+- the latest official scrcpy release in `tools/` (x86_64; skipped elsewhere)
+- a `run.sh` launcher, linked as `~/.local/bin/android-tv-tools`, and a desktop entry
+- a Web UI service (`tv-tools-web`, systemd user service) that starts at boot
+
+| Option | Effect |
+| --- | --- |
+| `--port 8080` | Web UI port (otherwise you are asked; default 5000) |
+| `--lan` | Listen on `0.0.0.0` instead of `127.0.0.1` |
+| `--no-service` | Skip the Web UI service |
+| `--uninstall` | Remove the service, venv, launcher and desktop entry |
+
+Then open the Web UI at `http://127.0.0.1:5000` (or the port you chose). The first-run admin password is printed once in the service log:
+
+```bash
+journalctl --user -u tv-tools-web | head -n 40
+```
+
+Manage the service with `systemctl --user {status|restart|stop} tv-tools-web`. Re-running `./install.sh` restarts it so a changed port takes effect. To remove everything, run `./install.sh --uninstall` or `./uninstall.sh`.
+
+### 3. Or run without installing
 
 ```bash
 # Interactive CLI
@@ -131,14 +161,6 @@ python android-tv-tools.py --web --port 8080
 ```
 
 ADB is detected automatically and installed for you if missing. On first launch of the Web UI, a random admin password is generated and printed to your terminal.
-
-### 3. (Optional) Install system-wide
-
-```bash
-chmod +x install.sh
-./install.sh
-android-tv-tools
-```
 
 ---
 
@@ -157,7 +179,7 @@ android-tv-tools
 
 The Web UI is built for safe LAN use:
 
-- **No default password.** A random admin password is generated on first run and stored hashed at `~/.android-tv-tools/web_credentials.json`.
+- **No default password.** A random admin password is generated on first run and stored hashed in `web_credentials.json` (see Configuration).
 - **Override credentials** with environment variables for headless setups:
   ```bash
   TVTOOLS_WEB_USER=myuser TVTOOLS_WEB_PASSWORD=mypass python android-tv-tools.py --web
@@ -165,7 +187,7 @@ The Web UI is built for safe LAN use:
 - Session secret is persisted (sessions survive restarts), cookies are `HttpOnly` + `SameSite=Lax`.
 - Loopback (`127.0.0.1`) connections are trusted for local single-user convenience.
 
-> The bundled server is Flask's development server. For exposure beyond your trusted LAN, place it behind a reverse proxy with TLS.
+> The bundled server is Flask's development server. For exposure beyond your trusted LAN, place it behind a reverse proxy with TLS. With `--lan` the installer binds to all interfaces, so use it only on a network you trust.
 
 ---
 
@@ -195,16 +217,16 @@ ADB and scrcpy are auto-installed. The tool detects your package manager from `/
 - A Linux distribution (see table above)
 - Python 3.8+
 - ADB (auto-installed) — and scrcpy for live screen mirroring (auto-installed)
-- For the Web UI: `flask`, `werkzeug`, `requests`, `colorama`
+- For the Web UI: the packages in `requirements-web.txt` (installed automatically by `install.sh`)
   ```bash
-  pip install flask werkzeug requests colorama
+  pip install -r requirements-web.txt
   ```
 
 ---
 
 ## Configuration
 
-Config lives at `~/.android-tv-tools/`:
+Config lives at `~/.android-tv-tools/`. When installed with `install.sh`, `HOME` is set to the project's `data-home/` folder, so the files are in `data-home/.android-tv-tools/` instead.
 
 | File | Purpose |
 | --- | --- |
@@ -223,8 +245,10 @@ Config lives at `~/.android-tv-tools/`:
 | **Cannot connect** | Verify the IP, enable Network debugging, ensure port `5555` is reachable, try `adb kill-server` |
 | **Permission denied** | `sudo usermod -aG adbusers $USER`, then re-login |
 | **APK install fails** | Enable "Unknown sources", check free space and APK architecture |
-| **Web UI shows "Not Connected"** | Connect a device from the Dashboard before using device-specific pages |
-| **Forgot Web UI password** | Delete `~/.android-tv-tools/web_credentials.json` — a new one is generated on next launch |
+| **Web UI shows "Not Connected"** | Connect a device from the Dashboard before using device-specific pages. If it drops later, check `adb devices -l` and wake the TV; it may have gone to sleep |
+| **Web UI not reachable or on the wrong port** | `systemctl --user status tv-tools-web`, then re-run `./install.sh --port <port>` |
+| **Service errors** | `journalctl --user -u tv-tools-web -e` |
+| **Forgot Web UI password** | Delete `web_credentials.json` (in `~/.android-tv-tools/` or `data-home/.android-tv-tools/`) and restart the service — a new one is generated |
 
 ---
 

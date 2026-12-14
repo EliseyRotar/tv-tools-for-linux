@@ -171,11 +171,13 @@ class Dashboard {
             const result = await api.getMetrics();
             
             if (result.success) {
+                this.failCount = 0;
                 this.updateMetrics(result.metrics);
             }
         } catch (error) {
             console.error('Failed to fetch metrics:', error);
-            if (error.status === 400) {
+            this.failCount = (this.failCount || 0) + 1;
+            if (error.status === 400 && this.failCount >= 3) {
                 this.onDeviceDisconnected();
             }
         }
