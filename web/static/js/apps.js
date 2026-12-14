@@ -26,7 +26,8 @@ async function loadApps() {
         
         if (response.success) {
             allApps = response.packages;
-            displayApps(allApps);
+            // filterApps() keeps the active tab and search text; displayApps() would reset them
+            filterApps();
         } else {
             showToast('Failed to load apps', 'error');
         }
