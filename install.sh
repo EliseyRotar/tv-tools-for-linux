@@ -243,7 +243,6 @@ fi
 
 if [ -n "$REQ_FILE" ]; then
     "$VENV_DIR/bin/pip" install -r "$REQ_FILE" --quiet
-    "$VENV_DIR/bin/pip" install --quiet Flask-CORS || echo -e "  ${YELLOW}!${NC} Flask-CORS not installed (optional)"
     echo -e "  ${GREEN}✓${NC} Python dependencies installed in $VENV_DIR"
 else
     echo -e "  ${YELLOW}!${NC} requirements.txt not found, skipping"
