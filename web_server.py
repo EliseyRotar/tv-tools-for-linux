@@ -9,6 +9,7 @@ from flask import Flask, render_template, jsonify, request, session, redirect, u
 from werkzeug.security import generate_password_hash, check_password_hash
 import os
 import secrets
+import time
 import json
 from datetime import datetime, timedelta
 from collections import deque
@@ -274,6 +275,58 @@ class WebServer:
             
             return render_template('login.html')
         
+        @self.app.route('/account')
+        def account():
+            if not self.is_authenticated():
+                return redirect(url_for('login'))
+            return render_template('account.html',
+                                 version=VERSION,
+                                 author=AUTHOR,
+                                 username=self._username,
+                                 env_managed=self._credentials_from_env())
+
+        @self.app.route('/api/account/password', methods=['POST'])
+        def change_password():
+            if not self.is_authenticated():
+                return jsonify({'success': False, 'error': 'Unauthorized'}), 401
+
+            if self._credentials_from_env():
+                return jsonify({'success': False,
+                                'error': 'Credentials are set by TVTOOLS_WEB_USER / TVTOOLS_WEB_PASSWORD. Change them in the service environment instead.'}), 409
+
+            now = time.time()
+            failures = [t for t in getattr(self, '_pw_failures', []) if now - t < 300]
+            self._pw_failures = failures
+            if len(failures) >= 5:
+                return jsonify({'success': False, 'error': 'Too many failed attempts. Try again in a few minutes.'}), 429
+
+            data = request.get_json() or {}
+            current = data.get('current_password') or ''
+            new = data.get('new_password') or ''
+
+            if not check_password_hash(self._password_hash, current):
+                self._pw_failures.append(now)
+                return jsonify({'success': False, 'error': 'Current password is incorrect'}), 403
+            if len(new) < 10:
+                return jsonify({'success': False, 'error': 'New password must be at least 10 characters'}), 400
+            if new == current:
+                return jsonify({'success': False, 'error': 'New password must be different'}), 400
+
+            new_hash = generate_password_hash(new)
+            cred_file = self.config_dir / 'web_credentials.json'
+            try:
+                cred_file.parent.mkdir(parents=True, exist_ok=True)
+                tmp = cred_file.with_suffix('.tmp')
+                tmp.write_text(json.dumps({'username': self._username, 'password_hash': new_hash}))
+                os.chmod(tmp, 0o600)
+                os.replace(tmp, cred_file)
+            except OSError as e:
+                return jsonify({'success': False, 'error': f'Could not save password: {e}'}), 500
+
+            self._password_hash = new_hash
+            self._pw_failures = []
+            return jsonify({'success': True})
+
         @self.app.route('/logout')
         def logout():
             session.clear()
@@ -2531,6 +2584,9 @@ class WebServer:
         except OSError:
             pass
         return username, generate_password_hash(password)
+
+    def _credentials_from_env(self):
+        return bool(os.environ.get('TVTOOLS_WEB_USER') and os.environ.get('TVTOOLS_WEB_PASSWORD'))
 
     def is_authenticated(self):
         # Loopback connections are trusted for local single-user convenience.
