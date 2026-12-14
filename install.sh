@@ -15,7 +15,7 @@ SERVICE_NAME="tv-tools-web"
 UNIT_DIR="$HOME/.config/systemd/user"
 UNIT_FILE="$UNIT_DIR/$SERVICE_NAME.service"
 
-HOST="127.0.0.1"; PORT="5000"; DO_SERVICE=1; DO_UNINSTALL=0
+HOST="127.0.0.1"; PORT="5000"; DO_SERVICE=1; DO_UNINSTALL=0; PORT_SET=0
 
 C='\033[0;36m'; G='\033[0;32m'; Y='\033[1;33m'; R='\033[0;31m'; N='\033[0m'
 info() { echo -e "${C}==>${N} $*"; }
@@ -26,7 +26,7 @@ die()  { echo -e "  ${R}✗${N} $*" >&2; exit 1; }
 while [ $# -gt 0 ]; do
     case "$1" in
         --lan) HOST="0.0.0.0" ;;
-        --port) PORT="${2:?--port needs a value}"; shift ;;
+        --port) PORT="${2:?--port needs a value}"; PORT_SET=1; shift ;;
         --no-service) DO_SERVICE=0 ;;
         --uninstall) DO_UNINSTALL=1 ;;
         -h|--help) sed -n '2,8p' "$0"; exit 0 ;;
@@ -45,6 +45,32 @@ if [ "$DO_UNINSTALL" -eq 1 ]; then
     ok "Removed service, venv and launcher. Config/credentials kept in $DATA_HOME"
     exit 0
 fi
+
+port_in_use() { ss -ltn 2>/dev/null | awk 'NR>1 {print $4}' | grep -Eq "[:.]$1\$"; }
+own_service_active() { systemctl --user is-active --quiet "$SERVICE_NAME" 2>/dev/null; }
+
+choose_port() {
+    local prev ans
+    if [ "$PORT_SET" -eq 0 ] && [ -f "$UNIT_FILE" ]; then
+        prev="$(sed -n 's/.*--port \([0-9]\+\).*/\1/p' "$UNIT_FILE" | head -n1)"
+        [ -n "$prev" ] && PORT="$prev"
+    fi
+    while true; do
+        ans="$PORT"
+        if [ "$PORT_SET" -eq 0 ] && [ -t 0 ]; then
+            read -r -p "Web UI port [$PORT]: " ans || true
+            ans="${ans:-$PORT}"
+        fi
+        if ! [[ "$ans" =~ ^[0-9]+$ ]] || [ "$ans" -lt 1024 ] || [ "$ans" -gt 65535 ]; then
+            warn "Port must be a number between 1024 and 65535."
+        elif port_in_use "$ans" && ! own_service_active; then
+            warn "Port $ans is already in use by another program."
+        else
+            PORT="$ans"; return 0
+        fi
+        [ "$PORT_SET" -eq 1 ] || ! [ -t 0 ] && die "Invalid or busy port: $ans"
+    done
+}
 
 echo -e "${C}TV Tools for Linux - installer${N}  (app dir: $APP_DIR)"
 
@@ -74,6 +100,8 @@ install_scrcpy() {
     fi
     ln -sfn "$name" "$TOOLS_DIR/scrcpy"
 }
+
+[ "$DO_SERVICE" -eq 1 ] && choose_port
 
 # 1. Distro / package manager
 info "[1/6] Detecting distribution"
@@ -173,7 +201,8 @@ RestartSec=3
 WantedBy=default.target
 EOF
         systemctl --user daemon-reload
-        systemctl --user enable --now "$SERVICE_NAME"
+        systemctl --user enable "$SERVICE_NAME"
+        systemctl --user restart "$SERVICE_NAME"
         sudo loginctl enable-linger "$USER" 2>/dev/null && ok "Linger enabled (starts at boot, without login)" || warn "Could not enable linger; service starts at login"
         sleep 3
         if systemctl --user is-active --quiet "$SERVICE_NAME"; then
