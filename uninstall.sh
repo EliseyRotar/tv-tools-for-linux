@@ -12,6 +12,7 @@ SCRIPT_NAME="android-tv-tools"
 BIN_LINK="$HOME/.local/bin/$SCRIPT_NAME"
 CONFIG_DIR="$DATA_HOME/.android-tv-tools"
 DESKTOP_FILE="$HOME/.local/share/applications/android-tv-tools.desktop"
+WEB_DESKTOP_FILE="$HOME/.local/share/applications/tv-tools-web.desktop"
 SERVICE_NAME="tv-tools-web"
 UNIT_FILE="$HOME/.config/systemd/user/$SERVICE_NAME.service"
 
@@ -56,6 +57,8 @@ if [ -e "$LAUNCHER" ] || [ -L "$BIN_LINK" ]; then
 else
     echo -e "  ${YELLOW}!${NC} Wrapper script not found"
 fi
+
+rm -f "$WEB_DESKTOP_FILE" "$(xdg-user-dir DESKTOP 2>/dev/null || echo "$HOME/Desktop")/tv-tools-web.desktop"
 
 if [ -f "$DESKTOP_FILE" ]; then
     rm -f "$DESKTOP_FILE"

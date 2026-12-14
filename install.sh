@@ -18,6 +18,7 @@ SCRIPT_NAME="android-tv-tools"
 BIN_LINK="$HOME/.local/bin/$SCRIPT_NAME"
 CONFIG_DIR="$DATA_HOME/.android-tv-tools"
 DESKTOP_FILE="$HOME/.local/share/applications/android-tv-tools.desktop"
+WEB_DESKTOP_FILE="$HOME/.local/share/applications/tv-tools-web.desktop"
 SERVICE_NAME="tv-tools-web"
 UNIT_DIR="$HOME/.config/systemd/user"
 UNIT_FILE="$UNIT_DIR/$SERVICE_NAME.service"
@@ -69,7 +70,8 @@ if [ "$DO_UNINSTALL" -eq 1 ]; then
     systemctl --user daemon-reload 2>/dev/null || true
     echo -e "  ${GREEN}✓${NC} Removed Web UI service"
     rm -rf "$VENV_DIR"
-    rm -f "$LAUNCHER" "$BIN_LINK" "$DESKTOP_FILE"
+    rm -f "$LAUNCHER" "$BIN_LINK" "$DESKTOP_FILE" "$WEB_DESKTOP_FILE"
+    rm -f "$(xdg-user-dir DESKTOP 2>/dev/null || echo "$HOME/Desktop")/tv-tools-web.desktop"
     echo -e "  ${GREEN}✓${NC} Removed virtual environment, launcher and desktop entry"
     echo -e "  ${CYAN}→${NC} Configuration kept at $CONFIG_DIR (delete $DATA_HOME to remove it)"
     echo -e "  ${CYAN}→${NC} scrcpy kept at $TOOLS_DIR (delete it manually if unwanted)"
@@ -304,6 +306,30 @@ Keywords=android;adb;tv;tools;
 EOF
 
 echo -e "  ${GREEN}✓${NC} Desktop entry created"
+
+if [ "$DO_SERVICE" -eq 1 ]; then
+    WEB_URL="http://127.0.0.1:$PORT"
+    cat > "$WEB_DESKTOP_FILE" << EOF
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=TV Tools Web UI
+Comment=Open the TV Tools for Linux Web UI in your browser
+Exec=xdg-open $WEB_URL
+Icon=applications-internet
+Terminal=false
+Categories=Network;Utility;
+Keywords=android;adb;tv;web;
+EOF
+    echo -e "  ${GREEN}✓${NC} Web UI shortcut created ($WEB_URL)"
+    DESKTOP_DIR="$(xdg-user-dir DESKTOP 2>/dev/null || echo "$HOME/Desktop")"
+    if [ -d "$DESKTOP_DIR" ]; then
+        cp "$WEB_DESKTOP_FILE" "$DESKTOP_DIR/tv-tools-web.desktop"
+        chmod +x "$DESKTOP_DIR/tv-tools-web.desktop"
+        gio set "$DESKTOP_DIR/tv-tools-web.desktop" metadata::trusted true 2>/dev/null || true
+        echo -e "  ${GREEN}✓${NC} Web UI shortcut copied to $DESKTOP_DIR"
+    fi
+fi
 
 if [ "$DO_SERVICE" -eq 1 ]; then
     echo ""
