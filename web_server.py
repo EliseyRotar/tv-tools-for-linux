@@ -143,6 +143,62 @@ class WebServer:
         
         self.setup_routes()
         
+    def _saved_devices_path(self):
+        return self.config_dir / 'saved_devices.json'
+
+    def _load_saved_devices(self):
+        try:
+            with open(self._saved_devices_path()) as f:
+                data = json.load(f)
+            if isinstance(data, dict) and isinstance(data.get('devices'), list):
+                return data
+        except (OSError, ValueError):
+            pass
+        return {'last': None, 'devices': []}
+
+    def _write_saved_devices(self, data):
+        self.config_dir.mkdir(parents=True, exist_ok=True)
+        path = self._saved_devices_path()
+        tmp = path.with_suffix('.tmp')
+        with open(tmp, 'w') as f:
+            json.dump(data, f, indent=2)
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, path)
+
+    def _remember_device(self, info):
+        data = self._load_saved_devices()
+        did = info['device_id']
+        name = f"{info.get('manufacturer', '')} {info.get('model', '')}".strip()
+        entry = {
+            'device_id': did,
+            'ip_address': info['ip_address'],
+            'port': info['port'],
+            'name': name,
+            'last_connected': datetime.now().isoformat(),
+        }
+        data['devices'] = [entry] + [d for d in data['devices'] if d.get('device_id') != did]
+        data['last'] = did
+        try:
+            self._write_saved_devices(data)
+        except OSError as e:
+            print(f"Could not save device list: {e!r}", flush=True)
+
+    def _register_device(self, ip_address, port):
+        device_id = f'{ip_address}:{port}'
+        info = {
+            'device_id': device_id,
+            'ip_address': ip_address,
+            'port': port,
+            'manufacturer': self.adb.get_device_property('ro.product.manufacturer') or 'Unknown',
+            'model': self.adb.get_device_property('ro.product.model') or 'Unknown',
+            'android_version': self.adb.get_device_property('ro.build.version.release') or 'Unknown',
+            'connected_at': datetime.now().isoformat(),
+        }
+        self.connected_devices[device_id] = info
+        session['current_device'] = device_id
+        self._remember_device(info)
+        return info
+
     def setup_routes(self):
         
         @self.app.route('/')
@@ -258,6 +314,7 @@ class WebServer:
                 session['current_device'] = device_id
                 
                 self.logger.log_device_connection(ip_address, {'manufacturer': manufacturer, 'model': model})
+                self._remember_device(device_info)
                 
                 return jsonify({
                     'success': True,
@@ -299,6 +356,42 @@ class WebServer:
                     'error': 'No device connected'
                 }), 404
         
+        @self.app.route('/api/devices/saved')
+        def get_saved_devices():
+            if not self.is_authenticated():
+                return jsonify({'success': False, 'error': 'Unauthorized'}), 401
+            data = self._load_saved_devices()
+            return jsonify({'success': True, 'devices': data['devices'], 'last': data.get('last')})
+
+        @self.app.route('/api/devices/saved/forget', methods=['POST'])
+        def forget_saved_device():
+            if not self.is_authenticated():
+                return jsonify({'success': False, 'error': 'Unauthorized'}), 401
+            device_id = (request.get_json() or {}).get('device_id')
+            data = self._load_saved_devices()
+            data['devices'] = [d for d in data['devices'] if d.get('device_id') != device_id]
+            if data.get('last') == device_id:
+                data['last'] = None
+            self._write_saved_devices(data)
+            return jsonify({'success': True})
+
+        @self.app.route('/api/devices/auto-connect', methods=['POST'])
+        def auto_connect_device():
+            if not self.is_authenticated():
+                return jsonify({'success': False, 'error': 'Unauthorized'}), 401
+            current = session.get('current_device')
+            if current and current in self.connected_devices and self.adb.is_connected():
+                return jsonify({'success': True, 'device': self.connected_devices[current]})
+            data = self._load_saved_devices()
+            last = next((d for d in data['devices'] if d.get('device_id') == data.get('last')), None)
+            if not last:
+                return jsonify({'success': False, 'error': 'No saved device'}), 404
+            port = int(last.get('port') or 5555)
+            ok, message = self.adb.connect(last['ip_address'], port)
+            if not ok:
+                return jsonify({'success': False, 'error': 'Connection failed', 'message': message}), 400
+            return jsonify({'success': True, 'device': self._register_device(last['ip_address'], port)})
+
         @self.app.route('/api/monitor/metrics')
         def get_metrics():
             if not self.is_authenticated():
@@ -326,8 +419,7 @@ class WebServer:
                 mem_val = float(memory_info.get('used_percent', 0)) if memory_info else 0
                 storage_val = 0
                 if storage_info:
-                    data_part = next((s for s in storage_info if s.get('mounted') == '/data'), None)
-                    s = data_part or storage_info[0]
+                    s = self.system_monitor.pick_data_partition(storage_info) or storage_info[0]
                     try:
                         storage_val = float(s.get('use_percent', '0').replace('%', ''))
                     except (ValueError, TypeError, AttributeError):
@@ -341,7 +433,8 @@ class WebServer:
                 'metrics': {
                     'cpu': cpu_info,
                     'memory': memory_info,
-                    'storage': storage_info[:3],
+                    'storage': storage_info,
+                    'storage_primary': self.system_monitor.pick_data_partition(storage_info),
                     'battery': battery_info,
                     'processes': processes,
                     'timestamp': datetime.now().isoformat()

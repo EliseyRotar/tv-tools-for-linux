@@ -115,6 +115,42 @@ class SystemMonitor:
 
         return storage_list
 
+    _SIZE_UNITS = {'K': 1.0, 'M': 1024.0, 'G': 1024.0 ** 2, 'T': 1024.0 ** 3}
+    _PREFERRED_MOUNTS = ('/data', '/storage/emulated', '/sdcard', '/data/media', '/storage/self/primary')
+    _SKIP_MOUNTS = ('/apex', '/system', '/system_ext', '/vendor', '/product', '/odm', '/vendor_dlkm',
+                    '/odm_dlkm', '/metadata', '/dev', '/linkerconfig', '/mnt/vendor', '/data_mirror',
+                    '/cache', '/proc', '/sys', '/debug_ramdisk', '/mnt/scratch')
+
+    @classmethod
+    def _size_kb(cls, text):
+        t = (text or '').strip().upper()
+        if t.endswith('B'):
+            t = t[:-1]
+        mult = 1.0
+        if t and t[-1] in cls._SIZE_UNITS:
+            mult = cls._SIZE_UNITS[t[-1]]
+            t = t[:-1]
+        try:
+            return float(t) * mult
+        except ValueError:
+            return 0.0
+
+    def pick_data_partition(self, storage):
+        usable = [s for s in storage if self._size_kb(s.get('size')) > 0]
+        by_mount = {s.get('mounted'): s for s in usable}
+        for mount in self._PREFERRED_MOUNTS:
+            if mount in by_mount:
+                return by_mount[mount]
+
+        def skipped(s):
+            m = s.get('mounted') or ''
+            if m == '/' or s.get('filesystem') in ('tmpfs', 'none', 'overlay', 'rootfs'):
+                return True
+            return any(m == p or m.startswith(p + '/') for p in self._SKIP_MOUNTS)
+
+        cands = [s for s in usable if not skipped(s)] or usable
+        return max(cands, key=lambda s: self._size_kb(s.get('size'))) if cands else None
+
     def get_network_stats(self) -> Dict[str, Dict[str, str]]:
         result = self.adb.shell_command('cat /proc/net/dev')
         if not result.success:
@@ -288,13 +324,13 @@ class SystemMonitor:
                 storage_info = self.get_storage_info()
                 if storage_info:
                     print("┌─ Storage ─────────────────────────────────────────────────────────────────┐")
-                    for i, storage in enumerate(storage_info[:3]):
+                    for i, storage in enumerate(storage_info):
                         try:
                             mount = storage['mounted']
                             if isinstance(mount, list):
                                 mount = ' '.join(mount)
                             
-                            if mount in ['/data', '/sdcard', '/system', '/']:
+                            if mount in ['/data', '/storage/emulated', '/sdcard', '/system', '/']:
                                 use_percent = storage['use_percent'].replace('%', '')
                                 try:
                                     use_val = float(use_percent)

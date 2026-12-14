@@ -24,15 +24,108 @@ class Dashboard {
     }
     
     async checkConnection() {
+        let connected = false;
         try {
             const result = await api.getCurrentDevice();
             if (result.success && result.device) {
                 this.onDeviceConnected(result.device);
+                connected = true;
             }
         } catch (error) {
             console.log('No device connected');
         }
+        await this.loadSavedDevices();
+        if (!connected && !this.autoTried) {
+            this.autoTried = true;
+            await this.autoConnect();
+        }
     }
+
+    async autoConnect() {
+        try {
+            showToast('Reconnecting to the last device...', 'info');
+            const result = await api.post('/api/devices/auto-connect', {});
+            if (result.success && result.device) {
+                showToast('Connected to ' + result.device.model, 'success');
+                this.onDeviceConnected(result.device);
+                this.loadSavedDevices();
+            }
+        } catch (error) {
+            console.log('Auto-connect skipped:', error.message || error);
+        }
+    }
+
+    async loadSavedDevices() {
+        try {
+            const result = await api.get('/api/devices/saved');
+            this.renderSavedDevices(result.devices || [], result.last);
+        } catch (error) {
+            console.log('Could not load saved devices');
+        }
+    }
+
+    renderSavedDevices(devices, last) {
+        const esc = (v) => String(v).replace(/[&<>"']/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
+        let box = document.getElementById('savedDevices');
+        if (!box) {
+            const form = document.getElementById('connectForm');
+            if (!form) return;
+            box = document.createElement('div');
+            box.id = 'savedDevices';
+            box.className = 'mt-3';
+            form.parentNode.insertBefore(box, form.nextSibling);
+            box.addEventListener('click', (e) => {
+                const connectBtn = e.target.closest('[data-connect]');
+                const forgetBtn = e.target.closest('[data-forget]');
+                if (connectBtn) this.connectSaved(connectBtn.dataset.ip, parseInt(connectBtn.dataset.port) || 5555);
+                if (forgetBtn) this.forgetSaved(forgetBtn.dataset.forget);
+            });
+        }
+        if (!devices.length) {
+            box.innerHTML = '';
+            return;
+        }
+        const current = this.currentDeviceId;
+        box.innerHTML = '<h6 class="text-muted">Saved devices</h6><div class="list-group">' + devices.map(d => `
+            <div class="list-group-item d-flex justify-content-between align-items-center">
+                <span>
+                    <i class="bi bi-tv me-2"></i>${esc(d.name || 'Android TV')}
+                    <small class="text-muted ms-1">${esc(d.ip_address)}:${esc(d.port)}</small>
+                    ${d.device_id === last ? '<span class="badge bg-secondary ms-1">last</span>' : ''}
+                    ${d.device_id === current ? '<span class="badge bg-success ms-1">connected</span>' : ''}
+                </span>
+                <span>
+                    <button class="btn btn-sm btn-primary" data-connect="1" data-ip="${esc(d.ip_address)}" data-port="${esc(d.port)}">Connect</button>
+                    <button class="btn btn-sm btn-outline-danger" data-forget="${esc(d.device_id)}" title="Forget"><i class="bi bi-x"></i></button>
+                </span>
+            </div>`).join('') + '</div>';
+    }
+
+    async connectSaved(ip, port) {
+        try {
+            showToast(`Connecting to ${ip}:${port}...`, 'info');
+            const result = await api.connectDevice(ip, port);
+            if (result.success) {
+                showToast('Connected successfully!', 'success');
+                this.onDeviceConnected(result.device);
+                this.loadSavedDevices();
+            } else {
+                showToast('Connection failed: ' + (result.message || result.error || 'Unknown error'), 'error');
+            }
+        } catch (error) {
+            showToast(error.message || 'Connection failed', 'error');
+        }
+    }
+
+    async forgetSaved(deviceId) {
+        try {
+            await api.post('/api/devices/saved/forget', { device_id: deviceId });
+            this.loadSavedDevices();
+        } catch (error) {
+            showToast('Could not remove device', 'error');
+        }
+    }
+    
     
     async handleConnect(e) {
         e.preventDefault();
@@ -85,6 +178,7 @@ class Dashboard {
     
     onDeviceConnected(device) {
         this.connected = true;
+        this.currentDeviceId = device.device_id;
         updateDeviceStatus(true, device);
         
         const deviceInfo = document.getElementById('deviceInfo');
@@ -200,27 +294,12 @@ class Dashboard {
             }
         }
         
-        if (metrics.storage && metrics.storage.length > 0) {
-            // Prefer /data, then /sdcard, then first non-tmpfs partition
-            const preferred = ['/data', '/sdcard', '/storage/emulated/0', '/'];
-            let partition = null;
-            for (const mount of preferred) {
-                partition = metrics.storage.find(s => s.mounted === mount);
-                if (partition) break;
-            }
-            // Fallback: first non-tmpfs with actual size
-            if (!partition) {
-                partition = metrics.storage.find(s => 
-                    s.filesystem !== 'tmpfs' && s.size !== '0' && s.size !== '0B'
-                );
-            }
-            if (partition) {
-                document.getElementById('storageUsage').textContent = partition.use_percent;
-                document.getElementById('storageDetails').textContent = 
-                    `${partition.used} / ${partition.size}`;
-            }
+        if (metrics.storage_primary) {
+            const sp = metrics.storage_primary;
+            document.getElementById('storageUsage').textContent = sp.use_percent;
+            document.getElementById('storageDetails').textContent = `${sp.used} / ${sp.size} (${sp.mounted})`;
         }
-        
+
         if (metrics.battery && Object.keys(metrics.battery).length > 0) {
             const battery = metrics.battery;
             // Show battery card and chart
