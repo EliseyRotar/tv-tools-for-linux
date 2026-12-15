@@ -169,12 +169,14 @@ class WebServer:
     def _remember_device(self, info):
         data = self._load_saved_devices()
         did = info['device_id']
+        self._wanted_device = (info['ip_address'], int(info['port']))
         name = f"{info.get('manufacturer', '')} {info.get('model', '')}".strip()
         entry = {
             'device_id': did,
             'ip_address': info['ip_address'],
             'port': info['port'],
             'name': name,
+            'mac': self._lookup_mac(info['ip_address']) or next((d.get('mac') for d in data['devices'] if d.get('device_id') == did and d.get('mac')), None),
             'last_connected': datetime.now().isoformat(),
         }
         data['devices'] = [entry] + [d for d in data['devices'] if d.get('device_id') != did]
@@ -199,6 +201,115 @@ class WebServer:
         session['current_device'] = device_id
         self._remember_device(info)
         return info
+
+    def _lookup_mac(self, ip):
+        try:
+            with open('/proc/net/arp') as f:
+                for line in f.read().splitlines()[1:]:
+                    parts = line.split()
+                    if len(parts) >= 4 and parts[0] == ip and parts[3] != '00:00:00:00:00:00':
+                        return parts[3].lower()
+        except OSError:
+            pass
+        return None
+
+    def _send_wol(self, mac):
+        import socket
+        raw = bytes.fromhex(mac.replace(':', '').replace('-', ''))
+        packet = b'\xff' * 6 + raw * 16
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+            sock.sendto(packet, ('255.255.255.255', 9))
+
+    def _start_reconnect_thread(self):
+        if getattr(self, '_reconnect_started', False):
+            return
+        self._reconnect_started = True
+        import threading
+        threading.Thread(target=self._reconnect_loop, daemon=True).start()
+
+    def _reconnect_loop(self):
+        while True:
+            time.sleep(15)
+            try:
+                wanted = getattr(self, '_wanted_device', None)
+                if not wanted or self.adb.is_connected():
+                    continue
+                ok, message = self.adb.connect(wanted[0], wanted[1])
+                print(f"Auto-reconnect to {wanted[0]}:{wanted[1]}: {'ok' if ok else message}", flush=True)
+            except Exception as e:
+                print(f"Auto-reconnect error: {e!r}", flush=True)
+
+    def _run_diagnostics(self):
+        import shutil
+        import socket
+        import subprocess
+        checks = []
+
+        def add(name, status, detail, hint=''):
+            checks.append({'name': name, 'status': status, 'detail': detail, 'hint': hint})
+
+        def run(cmd, timeout=8):
+            try:
+                r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+                return r.returncode, (r.stdout or r.stderr).strip()
+            except (OSError, subprocess.SubprocessError) as e:
+                return -1, str(e)
+
+        adb_path = getattr(self.adb, 'adb_path', None) or shutil.which('adb')
+        if adb_path:
+            rc, out = run([adb_path, 'version'])
+            add('ADB binary', 'ok' if rc == 0 else 'fail', (out.splitlines() or [adb_path])[0] if out else adb_path,
+                '' if rc == 0 else 'Reinstall android-tools / adb')
+            rc, out = run([adb_path, 'devices', '-l'])
+            lines = [l for l in out.splitlines()[1:] if l.strip() and not l.startswith('*')]
+            add('ADB devices', 'ok' if any(' device' in l for l in lines) else 'warn',
+                '; '.join(l.split(' product:')[0] for l in lines) or 'none listed',
+                'Connect a device from the Dashboard' if not lines else '')
+        else:
+            add('ADB binary', 'fail', 'adb not found in PATH', 'Install adb (android-tools)')
+
+        target = getattr(self, '_wanted_device', None)
+        if not target:
+            data = self._load_saved_devices()
+            last = next((d for d in data['devices'] if d.get('device_id') == data.get('last')), None)
+            if last:
+                target = (last['ip_address'], int(last.get('port') or 5555))
+        if target:
+            try:
+                with socket.create_connection(target, timeout=3):
+                    add('TV reachable', 'ok', f'{target[0]}:{target[1]} accepts connections')
+            except OSError as e:
+                add('TV reachable', 'fail', f'{target[0]}:{target[1]} - {e}',
+                    'Wake the TV and check that Network debugging is on')
+        else:
+            add('TV reachable', 'warn', 'No device saved yet')
+
+        try:
+            connected = self.adb.is_connected()
+        except Exception as e:
+            connected = False
+        add('Active connection', 'ok' if connected else 'warn', 'connected' if connected else 'not connected')
+
+        scrcpy = shutil.which('scrcpy')
+        if scrcpy:
+            rc, out = run([scrcpy, '--version'])
+            add('scrcpy', 'ok' if rc == 0 else 'warn', f"{scrcpy} - {(out.splitlines() or [''])[0]}")
+        else:
+            add('scrcpy', 'warn', 'not found in PATH', 'Re-run ./install.sh to download it')
+
+        display = os.environ.get('WAYLAND_DISPLAY') or os.environ.get('DISPLAY')
+        if display:
+            add('Display for scrcpy', 'ok', f'{display}')
+        else:
+            add('Display for scrcpy', 'warn', 'DISPLAY / WAYLAND_DISPLAY not set in the service',
+                'Run: systemctl --user import-environment DISPLAY WAYLAND_DISPLAY XAUTHORITY && systemctl --user restart tv-tools-web')
+
+        add('Auto-reconnect', 'ok' if getattr(self, '_reconnect_started', False) else 'warn',
+            f'watching {target[0]}:{target[1]}' if getattr(self, '_wanted_device', None) else 'idle (no active device)')
+        writable = os.access(self.config_dir, os.W_OK) if self.config_dir.exists() else False
+        add('Config folder', 'ok' if writable else 'fail', str(self.config_dir))
+        return checks
 
     def setup_routes(self):
         
@@ -327,6 +438,38 @@ class WebServer:
             self._pw_failures = []
             return jsonify({'success': True})
 
+        @self.app.route('/diagnostics')
+        def diagnostics_page():
+            if not self.is_authenticated():
+                return redirect(url_for('login'))
+            return render_template('diagnostics.html', version=VERSION, author=AUTHOR)
+
+        @self.app.route('/api/diagnostics')
+        def run_diagnostics():
+            if not self.is_authenticated():
+                return jsonify({'success': False, 'error': 'Unauthorized'}), 401
+            return jsonify({'success': True, 'checks': self._run_diagnostics()})
+
+        @self.app.route('/api/devices/wake', methods=['POST'])
+        def wake_device():
+            if not self.is_authenticated():
+                return jsonify({'success': False, 'error': 'Unauthorized'}), 401
+            device_id = (request.get_json() or {}).get('device_id')
+            dev = next((d for d in self._load_saved_devices()['devices'] if d.get('device_id') == device_id), None)
+            done = []
+            if dev and dev.get('mac'):
+                try:
+                    self._send_wol(dev['mac'])
+                    done.append('Wake-on-LAN packet sent')
+                except OSError as e:
+                    done.append(f'Wake-on-LAN failed: {e}')
+            if self.adb.is_connected():
+                self.adb.shell_command('input keyevent 224')
+                done.append('Wake key sent')
+            if not done:
+                return jsonify({'success': False, 'error': 'No MAC address known yet and the device is not connected'}), 400
+            return jsonify({'success': True, 'message': '; '.join(done)})
+
         @self.app.route('/logout')
         def logout():
             session.clear()
@@ -386,6 +529,7 @@ class WebServer:
                 return jsonify({'success': False, 'error': 'Unauthorized'}), 401
             
             device_id = session.get('current_device')
+            self._wanted_device = None
             if device_id and device_id in self.connected_devices:
                 del self.connected_devices[device_id]
                 session.pop('current_device', None)
@@ -2601,6 +2745,7 @@ class WebServer:
         return username == self._username and check_password_hash(self._password_hash, password)
 
     def run(self, host='127.0.0.1', port=5000, debug=False):
+        self._start_reconnect_thread()
         self.logger.info(f'Starting web server on {host}:{port}')
         print(f'\n🌐 Web UI available at: http://{host}:{port}')
         print(f'📊 Dashboard: http://{host}:{port}/')

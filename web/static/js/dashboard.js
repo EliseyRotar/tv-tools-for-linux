@@ -77,8 +77,10 @@ class Dashboard {
             box.addEventListener('click', (e) => {
                 const connectBtn = e.target.closest('[data-connect]');
                 const forgetBtn = e.target.closest('[data-forget]');
+                const wakeBtn = e.target.closest('[data-wake]');
                 if (connectBtn) this.connectSaved(connectBtn.dataset.ip, parseInt(connectBtn.dataset.port) || 5555);
                 if (forgetBtn) this.forgetSaved(forgetBtn.dataset.forget);
+                if (wakeBtn) this.wakeSaved(wakeBtn.dataset.wake, wakeBtn.dataset.ip, parseInt(wakeBtn.dataset.port) || 5555);
             });
         }
         if (!devices.length) {
@@ -95,6 +97,7 @@ class Dashboard {
                     ${d.device_id === current ? '<span class="badge bg-success ms-1">connected</span>' : ''}
                 </span>
                 <span>
+                    <button class="btn btn-sm btn-outline-secondary" data-wake="${esc(d.device_id)}" data-ip="${esc(d.ip_address)}" data-port="${esc(d.port)}" title="Wake the TV, then connect"><i class="bi bi-power"></i></button>
                     <button class="btn btn-sm btn-primary" data-connect="1" data-ip="${esc(d.ip_address)}" data-port="${esc(d.port)}">Connect</button>
                     <button class="btn btn-sm btn-outline-danger" data-forget="${esc(d.device_id)}" title="Forget"><i class="bi bi-x"></i></button>
                 </span>
@@ -114,6 +117,17 @@ class Dashboard {
             }
         } catch (error) {
             showToast(error.message || 'Connection failed', 'error');
+        }
+    }
+
+    async wakeSaved(deviceId, ip, port) {
+        try {
+            showToast('Waking the TV...', 'info');
+            await api.post('/api/devices/wake', { device_id: deviceId });
+            await new Promise(r => setTimeout(r, 8000));
+            await this.connectSaved(ip, port);
+        } catch (error) {
+            showToast(error.message || 'Wake failed', 'error');
         }
     }
 
