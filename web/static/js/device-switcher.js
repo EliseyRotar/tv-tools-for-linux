@@ -1,7 +1,7 @@
 (function () {
     const menu = document.getElementById('deviceSwitcherMenu');
     const label = document.getElementById('deviceSwitcherLabel');
-    if (!menu || !label) return;
+    if (!menu) return;
 
     async function getJson(url, options) {
         try {
@@ -47,7 +47,6 @@
         ]);
         const devices = saved.devices || [];
         const cur = current.success && current.device ? current.device : null;
-        label.textContent = cur ? (cur.model || cur.device_id) : 'No device';
 
         menu.innerHTML = '';
         if (!devices.length) {
@@ -82,7 +81,6 @@
             return;
         }
         if (!target.dataset.ip) return;
-        label.textContent = 'Connecting...';
         const result = await getJson('/api/devices/connect', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },

@@ -2757,7 +2757,14 @@ class WebServer:
             print('   (set TVTOOLS_WEB_USER / TVTOOLS_WEB_PASSWORD to override)')
         print(f'\nPress Ctrl+C to stop the server\n')
 
-        self.app.run(host=host, port=port, debug=debug, threaded=True)
+        if debug:
+            self.app.run(host=host, port=port, debug=debug, threaded=True)
+        else:
+            try:
+                from waitress import serve
+                serve(self.app, host=host, port=port, threads=8)
+            except ImportError:
+                self.app.run(host=host, port=port, debug=debug, threaded=True)
 
 
 def main():

@@ -6,3 +6,4 @@ colorama==0.4.6
 # Optional dependencies
 # Flask-CORS==4.0.0  # Optional: Enables CORS support for cross-origin requests
 packaging>=23.0
+waitress>=3.0
