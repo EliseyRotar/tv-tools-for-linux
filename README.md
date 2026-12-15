@@ -1,7 +1,7 @@
 # TV Tools for Linux
 
 ![Status](https://img.shields.io/badge/status-production%20ready-brightgreen)
-![Python](https://img.shields.io/badge/python-3.8%2B-blue)
+![Python](https://img.shields.io/badge/python-3.12%2B-blue)
 ![Platform](https://img.shields.io/badge/platform-Linux%20only-1793D1?logo=linux&logoColor=white)
 ![License](https://img.shields.io/badge/license-MIT-green)
 
@@ -142,6 +142,7 @@ Run it as your normal user; `sudo` is requested only for system packages. Everyt
 | `--no-service` | Skip the Web UI service |
 | `--uninstall` | Remove the service, venv, launcher and desktop entry |
 | `--update` | `git pull`, then reinstall; keeps the current port and host |
+| `--reset-password` | Delete the Web UI login and restart the service |
 
 Then open the Web UI at `http://127.0.0.1:5000` (or the port you chose). The first-run admin password is printed once in the service log:
 
@@ -182,7 +183,7 @@ ADB is detected automatically and installed for you if missing. On first launch 
 - **Auto-connect and auto-reconnect:** the Web UI reconnects to the last device when you open it, and the service retries a dropped connection every 15 seconds until you press Disconnect.
 - **Wake:** the power button next to a saved device sends a Wake-on-LAN packet (the TV's MAC address is learned from the ARP table) and a wake key, then connects. The TV must support Wake-on-LAN.
 - **scrcpy button:** the screen icon in the navbar starts scrcpy for the connected device. It uses `--max-size=1280 --video-bit-rate=6M --max-fps=30 --no-audio` by default; set `TVTOOLS_SCRCPY_ARGS` to change it (an empty value uses scrcpy's defaults). Output is written to `scrcpy.log`.
-- **Account:** change the Web UI password (6+ characters). Not available when `TVTOOLS_WEB_USER` and `TVTOOLS_WEB_PASSWORD` are set.
+- **Account:** change the Web UI password (6+ characters). When you open the Web UI on the same computer that runs it, a *Reset password* card also appears (no current password needed). Neither is available when `TVTOOLS_WEB_USER` and `TVTOOLS_WEB_PASSWORD` are set.
 - **Diagnostics:** checks ADB, the connection, whether the TV's port is reachable, scrcpy and the display for scrcpy.
 - **More menu:** *Remote* (phone-friendly remote with text entry), *Schedules* (wake, sleep, reboot, clear caches or screenshot at a set time and weekdays) and *App presets* (disable, enable or uninstall a saved list of packages).
 - **Notifications:** desktop notifications (`notify-send`) when the connected TV goes offline or comes back, and when its storage passes 90%. Set `TVTOOLS_NOTIFY=0` to disable.
@@ -233,7 +234,7 @@ ADB and scrcpy are auto-installed. The tool detects your package manager from `/
 ## Requirements
 
 - A Linux distribution (see table above)
-- Python 3.8+
+- Python 3.12+
 - ADB (auto-installed) — and scrcpy for live screen mirroring (auto-installed)
 - For the Web UI: the packages in `requirements-web.txt` (installed automatically by `install.sh`)
   ```bash
@@ -271,7 +272,7 @@ Config lives at `~/.android-tv-tools/`. When installed with `install.sh`, `HOME`
 | **Service errors** | `journalctl --user -u tv-tools-web -e` |
 | **Change the Web UI password** | Use *Account* in the navbar |
 | **scrcpy does not open or is slow** | Check *Diagnostics*; the service needs `DISPLAY` or `WAYLAND_DISPLAY`. Tune `TVTOOLS_SCRCPY_ARGS` |
-| **Forgot Web UI password** | Delete `web_credentials.json` (in `~/.android-tv-tools/` or `data-home/.android-tv-tools/`) and restart the service — a new one is generated |
+| **Forgot Web UI password** | Open the Web UI on the same computer and use *Account > Reset password*, or run `./install.sh --reset-password` |
 
 ---
 

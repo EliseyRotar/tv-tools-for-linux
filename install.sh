@@ -203,8 +203,8 @@ PYTHON_VERSION=$(python3 -c 'import sys; print(".".join(map(str, sys.version_inf
 PYTHON_MAJOR=$(echo $PYTHON_VERSION | cut -d. -f1)
 PYTHON_MINOR=$(echo $PYTHON_VERSION | cut -d. -f2)
 
-if [ "$PYTHON_MAJOR" -lt 3 ] || ([ "$PYTHON_MAJOR" -eq 3 ] && [ "$PYTHON_MINOR" -lt 8 ]); then
-    echo -e "  ${RED}✗${NC} Python 3.8+ is required (found Python $PYTHON_VERSION)"
+if [ "$PYTHON_MAJOR" -lt 3 ] || ([ "$PYTHON_MAJOR" -eq 3 ] && [ "$PYTHON_MINOR" -lt 12 ]); then
+    echo -e "  ${RED}✗${NC} Python 3.12+ is required (found Python $PYTHON_VERSION)"
     exit 1
 fi
 
@@ -434,6 +434,6 @@ echo -e "  2. Enable USB debugging on your TV"
 echo -e "  3. Run ${GREEN}android-tv-tools${NC} and enter your TV's IP address"
 echo ""
 if [ "$HOST" = "0.0.0.0" ] && [ "$DO_SERVICE" -eq 1 ]; then
-    echo -e "${YELLOW}!${NC} Web UI is exposed on your LAN using Flask's development server; keep it on a trusted network."
+    echo -e "${YELLOW}!${NC} Web UI is exposed on your LAN served by waitress without TLS; keep it on a trusted network."
     echo ""
 fi
