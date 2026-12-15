@@ -47,6 +47,11 @@
         ]);
         const devices = saved.devices || [];
         const cur = current.success && current.device ? current.device : null;
+        const scrcpyButton = document.getElementById('scrcpyBtn');
+        if (scrcpyButton) scrcpyButton.classList.toggle('d-none', !cur);
+        if (typeof updateDeviceStatus === 'function') {
+            if (cur) updateDeviceStatus(true, cur); else updateDeviceStatus(false);
+        }
 
         menu.innerHTML = '';
         if (!devices.length) {
@@ -96,5 +101,18 @@
         }
     });
 
+    const scrcpyBtn = document.getElementById('scrcpyBtn');
+    if (scrcpyBtn) {
+        scrcpyBtn.addEventListener('click', async () => {
+            scrcpyBtn.disabled = true;
+            const r = await getJson('/api/navbar/scrcpy', { method: 'POST' });
+            scrcpyBtn.disabled = false;
+            const text = r.success ? (r.message || 'scrcpy started') : (r.error || 'Could not start scrcpy');
+            if (typeof showToast === 'function') showToast(text, r.success ? 'success' : 'error');
+            else alert(text);
+        });
+    }
+
     refresh();
+    setInterval(() => { if (!menu.classList.contains('show')) refresh(); }, 10000);
 })();

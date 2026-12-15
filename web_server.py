@@ -425,6 +425,61 @@ class WebServer:
             except Exception as e:
                 print(f"Auto-reconnect error: {e!r}", flush=True)
 
+    def _quick_connected(self):
+        import subprocess
+        cmd = [getattr(self.adb, 'adb_path', None) or 'adb']
+        serial = getattr(self.adb, 'connected_device', None)
+        if serial:
+            cmd += ['-s', serial]
+        cmd.append('get-state')
+        try:
+            r = subprocess.run(cmd, capture_output=True, text=True, timeout=4)
+            return r.returncode == 0 and r.stdout.strip() == 'device'
+        except (OSError, subprocess.SubprocessError):
+            return False
+
+    def _launch_scrcpy(self):
+        import shutil
+        import subprocess
+        proc = getattr(self, '_scrcpy_proc', None)
+        if proc and proc.poll() is None:
+            return True, 'scrcpy is already running'
+        exe = shutil.which('scrcpy')
+        if not exe:
+            local = Path(__file__).parent / 'tools' / 'scrcpy' / 'scrcpy'
+            exe = str(local) if local.exists() else None
+        if not exe:
+            return False, 'scrcpy not found. Re-run ./install.sh'
+
+        cmd = [exe]
+        serial = getattr(self.adb, 'connected_device', None)
+        if serial:
+            cmd += ['-s', serial]
+        extra = os.environ.get('TVTOOLS_SCRCPY_ARGS')
+        if extra is None:
+            cmd += ['--max-size=1280', '--video-bit-rate=6M', '--max-fps=30', '--no-audio']
+        else:
+            cmd += extra.split()
+
+        env = os.environ.copy()
+        if not env.get('WAYLAND_DISPLAY') and not env.get('DISPLAY'):
+            runtime = f'/run/user/{os.getuid()}'
+            if os.path.exists(f'{runtime}/wayland-0'):
+                env['XDG_RUNTIME_DIR'] = runtime
+                env['WAYLAND_DISPLAY'] = 'wayland-0'
+            else:
+                env['DISPLAY'] = ':0'
+
+        self.config_dir.mkdir(parents=True, exist_ok=True)
+        log_path = self.config_dir / 'scrcpy.log'
+        with open(log_path, 'w') as log:
+            self._scrcpy_proc = subprocess.Popen(cmd, stdout=log, stderr=log, env=env, start_new_session=True)
+        time.sleep(2)
+        if self._scrcpy_proc.poll() is not None:
+            tail = ' '.join(log_path.read_text(errors='replace').strip().splitlines()[-3:])
+            return False, f'scrcpy exited: {tail or "no output"}'
+        return True, 'scrcpy started'
+
     def setup_routes(self):
         
         @self.app.route('/')
@@ -721,6 +776,15 @@ class WebServer:
             result = self.adb.shell_command('input text ' + text.replace(' ', '%s'))
             return jsonify({'success': bool(result.success)})
 
+        @self.app.route('/api/navbar/scrcpy', methods=['POST'])
+        def tvt_navbar_scrcpy():
+            if not self.is_authenticated():
+                return jsonify({'success': False, 'error': 'Unauthorized'}), 401
+            if not self._quick_connected():
+                return jsonify({'success': False, 'error': 'No device connected'}), 400
+            ok, message = self._launch_scrcpy()
+            return jsonify({'success': ok, 'message': message, 'error': None if ok else message}), (200 if ok else 500)
+
         @self.app.route('/logout')
         def logout():
             session.clear()
@@ -794,6 +858,8 @@ class WebServer:
             
             device_id = session.get('current_device')
             if device_id and device_id in self.connected_devices:
+                if not self._quick_connected():
+                    return jsonify({'success': False, 'error': 'Device offline'}), 404
                 return jsonify({
                     'success': True,
                     'device': self.connected_devices[device_id]
