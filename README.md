@@ -182,7 +182,7 @@ ADB is detected automatically and installed for you if missing. On first launch 
 - **Auto-connect and auto-reconnect:** the Web UI reconnects to the last device when you open it, and the service retries a dropped connection every 15 seconds until you press Disconnect.
 - **Wake:** the power button next to a saved device sends a Wake-on-LAN packet (the TV's MAC address is learned from the ARP table) and a wake key, then connects. The TV must support Wake-on-LAN.
 - **scrcpy button:** the screen icon in the navbar starts scrcpy for the connected device. It uses `--max-size=1280 --video-bit-rate=6M --max-fps=30 --no-audio` by default; set `TVTOOLS_SCRCPY_ARGS` to change it (an empty value uses scrcpy's defaults). Output is written to `scrcpy.log`.
-- **Account:** change the Web UI password (10+ characters). Not available when `TVTOOLS_WEB_USER` and `TVTOOLS_WEB_PASSWORD` are set.
+- **Account:** change the Web UI password (6+ characters). Not available when `TVTOOLS_WEB_USER` and `TVTOOLS_WEB_PASSWORD` are set.
 - **Diagnostics:** checks ADB, the connection, whether the TV's port is reachable, scrcpy and the display for scrcpy.
 - **More menu:** *Remote* (phone-friendly remote with text entry), *Schedules* (wake, sleep, reboot, clear caches or screenshot at a set time and weekdays) and *App presets* (disable, enable or uninstall a saved list of packages).
 - **Notifications:** desktop notifications (`notify-send`) when the connected TV goes offline or comes back, and when its storage passes 90%. Set `TVTOOLS_NOTIFY=0` to disable.

@@ -19,12 +19,12 @@
                         <input type="password" class="form-control" id="currentPassword" autocomplete="current-password" required {{ 'disabled' if env_managed }}>
                     </div>
                     <div class="mb-3">
-                        <label class="form-label" for="newPassword">New password (10+ characters)</label>
-                        <input type="password" class="form-control" id="newPassword" autocomplete="new-password" minlength="10" required {{ 'disabled' if env_managed }}>
+                        <label class="form-label" for="newPassword">New password (6+ characters)</label>
+                        <input type="password" class="form-control" id="newPassword" autocomplete="new-password" minlength="6" required {{ 'disabled' if env_managed }}>
                     </div>
                     <div class="mb-3">
                         <label class="form-label" for="confirmPassword">Repeat new password</label>
-                        <input type="password" class="form-control" id="confirmPassword" autocomplete="new-password" minlength="10" required {{ 'disabled' if env_managed }}>
+                        <input type="password" class="form-control" id="confirmPassword" autocomplete="new-password" minlength="6" required {{ 'disabled' if env_managed }}>
                     </div>
                     <div class="alert d-none" id="passwordAlert"></div>
                     <button type="submit" class="btn btn-primary w-100" {{ 'disabled' if env_managed }}>

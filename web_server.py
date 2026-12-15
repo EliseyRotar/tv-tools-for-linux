@@ -587,8 +587,8 @@ class WebServer:
             if not check_password_hash(self._password_hash, current):
                 self._pw_failures.append(now)
                 return jsonify({'success': False, 'error': 'Current password is incorrect'}), 403
-            if len(new) < 10:
-                return jsonify({'success': False, 'error': 'New password must be at least 10 characters'}), 400
+            if len(new) < 6:
+                return jsonify({'success': False, 'error': 'New password must be at least 6 characters'}), 400
             if new == current:
                 return jsonify({'success': False, 'error': 'New password must be different'}), 400
 
