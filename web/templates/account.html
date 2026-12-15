@@ -35,6 +35,21 @@
         </div>
     </div>
 </div>
+{% if is_local and not env_managed %}
+<div class="row justify-content-center mt-3">
+    <div class="col-md-6 col-lg-4">
+        <div class="card">
+            <div class="card-header"><i class="bi bi-arrow-counterclockwise"></i> Reset password (this computer only)</div>
+            <div class="card-body">
+                <p class="text-muted small">Use this if you forgot the password. No current password is needed because you are on the machine running the service. Leave the field empty to generate a random password.</p>
+                <input type="text" class="form-control mb-2" id="resetPassword" placeholder="New password (optional, 6+ characters)" autocomplete="off">
+                <div class="alert d-none" id="resetAlert"></div>
+                <button type="button" class="btn btn-warning w-100" id="resetBtn"><i class="bi bi-arrow-counterclockwise"></i> Reset password</button>
+            </div>
+        </div>
+    </div>
+</div>
+{% endif %}
 {% endblock %}
 {% block extra_js %}
 <script>
@@ -68,5 +83,31 @@ document.getElementById('passwordForm').addEventListener('submit', async (e) => 
         show('Network error. Please try again.', 'danger');
     }
 });
+const resetBtn = document.getElementById('resetBtn');
+if (resetBtn) {
+    resetBtn.addEventListener('click', async () => {
+        if (!confirm('Reset the Web UI password?')) return;
+        const box = document.getElementById('resetAlert');
+        try {
+            const r = await fetch('/api/account/reset-local', {
+                method: 'POST',
+                headers: {'Content-Type': 'application/json'},
+                body: JSON.stringify({new_password: document.getElementById('resetPassword').value})
+            });
+            const d = await r.json();
+            if (d.success) {
+                box.textContent = d.password ? ('New password for ' + d.username + ': ' + d.password + ' (shown once)') : 'Password changed.';
+                box.className = 'alert alert-success';
+                document.getElementById('resetPassword').value = '';
+            } else {
+                box.textContent = d.error || 'Reset failed';
+                box.className = 'alert alert-danger';
+            }
+        } catch (err) {
+            box.textContent = 'Network error. Please try again.';
+            box.className = 'alert alert-danger';
+        }
+    });
+}
 </script>
 {% endblock %}

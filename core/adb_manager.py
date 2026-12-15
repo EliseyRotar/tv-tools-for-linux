@@ -89,7 +89,6 @@ class ADBManager:
         if not self._validate_port(port):
             return False, f"Invalid port: {port}"
 
-        self.kill_server()
         self.start_server()
 
         try:

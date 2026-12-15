@@ -6,6 +6,7 @@
 #   ./install.sh --no-service    skip the Web UI systemd user service
 #   ./install.sh --uninstall     remove service, venv, launcher, desktop entry (keeps data-home/)
 #   ./install.sh --update        git pull, then re-install keeping the current port and host
+#   ./install.sh --reset-password  delete the Web UI login and restart the service
 
 set -e
 
@@ -30,6 +31,7 @@ PORT_SET=0
 DO_SERVICE=1
 DO_UNINSTALL=0
 DO_UPDATE=0
+DO_RESET=0
 
 GREEN='\033[0;32m'
 RED='\033[0;31m'
@@ -44,7 +46,8 @@ while [ $# -gt 0 ]; do
         --no-service) DO_SERVICE=0 ;;
         --uninstall) DO_UNINSTALL=1 ;;
         --update) DO_UPDATE=1 ;;
-        -h|--help) sed -n '2,8p' "$0"; exit 0 ;;
+        --reset-password) DO_RESET=1 ;;
+        -h|--help) sed -n "2,9p" "$0"; exit 0 ;;
         *) echo -e "  ${RED}✗${NC} Unknown option: $1"; exit 1 ;;
     esac
     shift
@@ -63,6 +66,16 @@ if [ "$EUID" -eq 0 ]; then
     echo -e "${RED}✗${NC} Please run this installer as your normal user, not root."
     echo "  sudo is requested only where it is needed (system packages)."
     exit 1
+fi
+
+if [ "$DO_RESET" -eq 1 ]; then
+    rm -f "$CONFIG_DIR/web_credentials.json"
+    systemctl --user restart "$SERVICE_NAME"
+    sleep 3
+    echo -e "${CYAN}Web UI login after reset:${NC}"
+    journalctl --user -u "$SERVICE_NAME" --since "1 min ago" --no-pager | grep -iE "password|admin" || \
+        echo -e "  ${YELLOW}!${NC} No password line in the log. Open the Web UI from this computer and use Account > Reset password."
+    exit 0
 fi
 
 if [ "$DO_UNINSTALL" -eq 1 ]; then
@@ -411,6 +424,8 @@ if [ "$DO_SERVICE" -eq 1 ]; then
     echo -e "    ${YELLOW}journalctl --user -u $SERVICE_NAME | head -n 40${NC})"
     echo -e "  • Service control: ${YELLOW}systemctl --user {status|restart|stop} $SERVICE_NAME${NC}"
 fi
+echo -e "  • Forgot the Web UI password: ${YELLOW}./install.sh --reset-password${NC}"
+echo -e "    (or open the Web UI on this computer: Account > Reset password)"
 echo -e "  • Uninstall: ${YELLOW}./install.sh --uninstall${NC}"
 echo ""
 echo -e "${CYAN}Next steps:${NC}"

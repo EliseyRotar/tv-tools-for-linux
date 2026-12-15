@@ -563,7 +563,9 @@ class WebServer:
                                  version=VERSION,
                                  author=AUTHOR,
                                  username=self._username,
-                                 env_managed=self._credentials_from_env())
+                                 env_managed=self._credentials_from_env(),
+                                 is_local=(request.remote_addr in ('127.0.0.1', '::1')
+                                           and not request.headers.get('X-Forwarded-For')))
 
         @self.app.route('/api/account/password', methods=['POST'])
         def tvt_change_password():
@@ -606,6 +608,34 @@ class WebServer:
             self._password_hash = new_hash
             self._pw_failures = []
             return jsonify({'success': True})
+
+        @self.app.route('/api/account/reset-local', methods=['POST'])
+        def tvt_reset_password_local():
+            if not self.is_authenticated():
+                return jsonify({'success': False, 'error': 'Unauthorized'}), 401
+            if request.remote_addr not in ('127.0.0.1', '::1') or request.headers.get('X-Forwarded-For'):
+                return jsonify({'success': False, 'error': 'Reset is only allowed from this computer'}), 403
+            if self._credentials_from_env():
+                return jsonify({'success': False, 'error': 'Credentials are set by environment variables'}), 409
+            data = request.get_json(silent=True) or {}
+            typed = (data.get('new_password') or '').strip()
+            new = typed or secrets.token_urlsafe(9)
+            if len(new) < 6:
+                return jsonify({'success': False, 'error': 'New password must be at least 6 characters'}), 400
+            new_hash = generate_password_hash(new)
+            cred_file = self.config_dir / 'web_credentials.json'
+            try:
+                cred_file.parent.mkdir(parents=True, exist_ok=True)
+                tmp = cred_file.with_suffix('.tmp')
+                tmp.write_text(json.dumps({'username': self._username, 'password_hash': new_hash}))
+                os.chmod(tmp, 0o600)
+                os.replace(tmp, cred_file)
+            except OSError as e:
+                return jsonify({'success': False, 'error': f'Could not save password: {e}'}), 500
+            self._password_hash = new_hash
+            self._pw_failures = []
+            return jsonify({'success': True, 'username': self._username,
+                            'password': new if not typed else None})
 
         @self.app.route('/diagnostics')
         def tvt_diagnostics_page():
