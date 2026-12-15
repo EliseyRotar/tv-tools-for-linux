@@ -227,18 +227,7 @@ class WebServer:
         self._reconnect_started = True
         import threading
         threading.Thread(target=self._reconnect_loop, daemon=True).start()
-
-    def _reconnect_loop(self):
-        while True:
-            time.sleep(15)
-            try:
-                wanted = getattr(self, '_wanted_device', None)
-                if not wanted or self.adb.is_connected():
-                    continue
-                ok, message = self.adb.connect(wanted[0], wanted[1])
-                print(f"Auto-reconnect to {wanted[0]}:{wanted[1]}: {'ok' if ok else message}", flush=True)
-            except Exception as e:
-                print(f"Auto-reconnect error: {e!r}", flush=True)
+        threading.Thread(target=self._scheduler_loop, daemon=True).start()
 
     def _run_diagnostics(self):
         import shutil
@@ -310,6 +299,131 @@ class WebServer:
         writable = os.access(self.config_dir, os.W_OK) if self.config_dir.exists() else False
         add('Config folder', 'ok' if writable else 'fail', str(self.config_dir))
         return checks
+
+    SCHEDULE_ACTIONS = {
+        'wake': 'Wake the TV',
+        'sleep': 'Put the TV to sleep',
+        'reboot': 'Reboot the TV',
+        'clear_caches': 'Clear app caches',
+        'screenshot': 'Take a screenshot',
+    }
+    REMOTE_KEYS = {
+        'up': 19, 'down': 20, 'left': 21, 'right': 22, 'ok': 23, 'back': 4, 'home': 3, 'menu': 82,
+        'playpause': 85, 'mute': 164, 'volup': 24, 'voldown': 25, 'power': 26, 'wake': 224,
+    }
+
+    def _read_store(self, name, default):
+        try:
+            with open(self.config_dir / name) as f:
+                return json.load(f)
+        except (OSError, ValueError):
+            return default
+
+    def _write_store(self, name, data):
+        self.config_dir.mkdir(parents=True, exist_ok=True)
+        path = self.config_dir / name
+        tmp = path.with_suffix('.tmp')
+        with open(tmp, 'w') as f:
+            json.dump(data, f, indent=2)
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, path)
+
+    def _notify(self, title, body):
+        if os.environ.get('TVTOOLS_NOTIFY', '1') == '0':
+            return
+        import shutil
+        import subprocess
+        exe = shutil.which('notify-send')
+        if not exe:
+            return
+        try:
+            subprocess.run([exe, '--app-name=TV Tools', title, body], timeout=5)
+        except (OSError, subprocess.SubprocessError):
+            pass
+
+    def _run_scheduled(self, item):
+        action = item.get('action')
+        try:
+            if action == 'wake':
+                data = self._load_saved_devices()
+                dev = next((d for d in data['devices'] if d.get('device_id') == (item.get('device_id') or data.get('last'))), None)
+                if dev and dev.get('mac'):
+                    self._send_wol(dev['mac'])
+                    time.sleep(10)
+                    if not self.adb.is_connected():
+                        self.adb.connect(dev['ip_address'], int(dev.get('port') or 5555))
+                if self.adb.is_connected():
+                    self.adb.shell_command('input keyevent 224')
+            elif not self.adb.is_connected():
+                print(f"Schedule {item.get('id')} ({action}) skipped: no device connected", flush=True)
+                return
+            elif action == 'sleep':
+                self.adb.shell_command('input keyevent 223')
+            elif action == 'reboot':
+                self.adb.shell_command('reboot')
+            elif action == 'clear_caches':
+                self.adb.shell_command('pm trim-caches 999G')
+            elif action == 'screenshot':
+                if not self.file_transfer:
+                    self.file_transfer = FileTransfer(self.adb, self.logger)
+                self.file_transfer.take_screenshot()
+            print(f"Schedule {item.get('id')} ({action}) done", flush=True)
+        except Exception as e:
+            print(f"Schedule {item.get('id')} ({action}) failed: {e!r}", flush=True)
+
+    def _scheduler_loop(self):
+        last_run = {}
+        while True:
+            time.sleep(20)
+            try:
+                now = datetime.now()
+                stamp = now.strftime('%Y-%m-%d %H:%M')
+                for item in self._read_store('schedules.json', []):
+                    if not item.get('enabled', True) or item.get('time') != now.strftime('%H:%M'):
+                        continue
+                    days = item.get('days') or []
+                    if days and now.weekday() not in days:
+                        continue
+                    if last_run.get(item.get('id')) == stamp:
+                        continue
+                    last_run[item.get('id')] = stamp
+                    self._run_scheduled(item)
+            except Exception as e:
+                print(f"Scheduler error: {e!r}", flush=True)
+
+    def _reconnect_loop(self):
+        was_online = None
+        low_alerted = False
+        last_storage_check = 0
+        while True:
+            time.sleep(15)
+            try:
+                wanted = getattr(self, '_wanted_device', None)
+                if not wanted:
+                    was_online = None
+                    continue
+                online = self.adb.is_connected()
+                if not online:
+                    online, message = self.adb.connect(wanted[0], wanted[1])
+                    print(f"Auto-reconnect to {wanted[0]}:{wanted[1]}: {'ok' if online else message}", flush=True)
+                if was_online is True and not online:
+                    self._notify('TV went offline', f'{wanted[0]}:{wanted[1]} is not responding')
+                elif was_online is False and online:
+                    self._notify('TV is back online', f'{wanted[0]}:{wanted[1]} reconnected')
+                was_online = bool(online)
+                if online and time.time() - last_storage_check > 600:
+                    last_storage_check = time.time()
+                    monitor = self.system_monitor or SystemMonitor(self.adb)
+                    part = monitor.pick_data_partition(monitor.get_storage_info())
+                    if part:
+                        pct = float(str(part.get('use_percent', '0')).rstrip('%'))
+                        if pct >= 90 and not low_alerted:
+                            low_alerted = True
+                            self._notify('TV storage almost full', f"{part.get('mounted')} is {pct:.0f}% full")
+                        elif pct < 85:
+                            low_alerted = False
+            except Exception as e:
+                print(f"Auto-reconnect error: {e!r}", flush=True)
 
     def setup_routes(self):
         
@@ -469,6 +583,143 @@ class WebServer:
             if not done:
                 return jsonify({'success': False, 'error': 'No MAC address known yet and the device is not connected'}), 400
             return jsonify({'success': True, 'message': '; '.join(done)})
+
+        @self.app.route('/schedules')
+        def tvt_schedules_page():
+            if not self.is_authenticated():
+                return redirect(url_for('login'))
+            return render_template('schedules.html', version=VERSION, author=AUTHOR)
+
+        @self.app.route('/api/schedules')
+        def tvt_list_schedules():
+            if not self.is_authenticated():
+                return jsonify({'success': False, 'error': 'Unauthorized'}), 401
+            return jsonify({'success': True, 'schedules': self._read_store('schedules.json', []),
+                            'actions': self.SCHEDULE_ACTIONS})
+
+        @self.app.route('/api/schedules', methods=['POST'])
+        def tvt_add_schedule():
+            if not self.is_authenticated():
+                return jsonify({'success': False, 'error': 'Unauthorized'}), 401
+            import re as _re
+            data = request.get_json() or {}
+            action = data.get('action')
+            at = data.get('time') or ''
+            days = data.get('days') or []
+            if action not in self.SCHEDULE_ACTIONS:
+                return jsonify({'success': False, 'error': 'Unknown action'}), 400
+            if not _re.match(r'^([01]\d|2[0-3]):[0-5]\d$', at):
+                return jsonify({'success': False, 'error': 'Time must be HH:MM'}), 400
+            if not isinstance(days, list) or any(not isinstance(d, int) or not 0 <= d <= 6 for d in days):
+                return jsonify({'success': False, 'error': 'Invalid days'}), 400
+            items = self._read_store('schedules.json', [])
+            items.append({'id': secrets.token_hex(4), 'action': action, 'time': at, 'days': sorted(set(days)), 'enabled': True})
+            self._write_store('schedules.json', items)
+            return jsonify({'success': True})
+
+        @self.app.route('/api/schedules/delete', methods=['POST'])
+        def tvt_delete_schedule():
+            if not self.is_authenticated():
+                return jsonify({'success': False, 'error': 'Unauthorized'}), 401
+            sid = (request.get_json() or {}).get('id')
+            items = [i for i in self._read_store('schedules.json', []) if i.get('id') != sid]
+            self._write_store('schedules.json', items)
+            return jsonify({'success': True})
+
+        @self.app.route('/presets')
+        def tvt_presets_page():
+            if not self.is_authenticated():
+                return redirect(url_for('login'))
+            return render_template('presets.html', version=VERSION, author=AUTHOR)
+
+        @self.app.route('/api/presets')
+        def tvt_list_presets():
+            if not self.is_authenticated():
+                return jsonify({'success': False, 'error': 'Unauthorized'}), 401
+            return jsonify({'success': True, 'presets': self._read_store('presets.json', [])})
+
+        @self.app.route('/api/presets', methods=['POST'])
+        def tvt_add_preset():
+            if not self.is_authenticated():
+                return jsonify({'success': False, 'error': 'Unauthorized'}), 401
+            import re as _re
+            data = request.get_json() or {}
+            name = (data.get('name') or '').strip()[:60]
+            action = data.get('action')
+            packages = [p.strip() for p in (data.get('packages') or []) if p.strip()]
+            if not name or action not in ('disable', 'enable', 'uninstall') or not packages:
+                return jsonify({'success': False, 'error': 'Name, action and at least one package are required'}), 400
+            if any(not _re.match(r'^[A-Za-z0-9_.]+$', p) for p in packages):
+                return jsonify({'success': False, 'error': 'Invalid package name'}), 400
+            items = self._read_store('presets.json', [])
+            items.append({'id': secrets.token_hex(4), 'name': name, 'action': action, 'packages': packages})
+            self._write_store('presets.json', items)
+            return jsonify({'success': True})
+
+        @self.app.route('/api/presets/delete', methods=['POST'])
+        def tvt_delete_preset():
+            if not self.is_authenticated():
+                return jsonify({'success': False, 'error': 'Unauthorized'}), 401
+            pid = (request.get_json() or {}).get('id')
+            self._write_store('presets.json', [p for p in self._read_store('presets.json', []) if p.get('id') != pid])
+            return jsonify({'success': True})
+
+        @self.app.route('/api/presets/apply', methods=['POST'])
+        def tvt_apply_preset():
+            if not self.is_authenticated():
+                return jsonify({'success': False, 'error': 'Unauthorized'}), 401
+            if not self.adb.is_connected():
+                return jsonify({'success': False, 'error': 'No device connected'}), 400
+            pid = (request.get_json() or {}).get('id')
+            preset = next((p for p in self._read_store('presets.json', []) if p.get('id') == pid), None)
+            if not preset:
+                return jsonify({'success': False, 'error': 'Preset not found'}), 404
+            if not self.package_manager:
+                self.package_manager = PackageManager(self.adb)
+            results = []
+            for pkg in preset['packages']:
+                try:
+                    if preset['action'] == 'disable':
+                        ok = self.package_manager.disable_package(pkg)
+                    elif preset['action'] == 'enable':
+                        ok = self.package_manager.enable_package(pkg)
+                    else:
+                        ok = self.package_manager.uninstall_package(pkg, system_app=False)
+                except Exception:
+                    ok = False
+                results.append({'package': pkg, 'ok': bool(ok)})
+            return jsonify({'success': True, 'results': results})
+
+        @self.app.route('/remote')
+        def tvt_remote_page():
+            if not self.is_authenticated():
+                return redirect(url_for('login'))
+            return render_template('remote.html', version=VERSION, author=AUTHOR)
+
+        @self.app.route('/api/remote-pad/key', methods=['POST'])
+        def tvt_remote_key():
+            if not self.is_authenticated():
+                return jsonify({'success': False, 'error': 'Unauthorized'}), 401
+            code = self.REMOTE_KEYS.get((request.get_json() or {}).get('key'))
+            if code is None:
+                return jsonify({'success': False, 'error': 'Unknown key'}), 400
+            if not self.adb.is_connected():
+                return jsonify({'success': False, 'error': 'No device connected'}), 400
+            result = self.adb.shell_command(f'input keyevent {code}')
+            return jsonify({'success': bool(result.success)})
+
+        @self.app.route('/api/remote-pad/text', methods=['POST'])
+        def tvt_remote_text():
+            if not self.is_authenticated():
+                return jsonify({'success': False, 'error': 'Unauthorized'}), 401
+            import re as _re
+            text = (request.get_json() or {}).get('text') or ''
+            if not _re.match(r'^[A-Za-z0-9 .,@_:/+-]{1,200}$', text):
+                return jsonify({'success': False, 'error': 'Only letters, digits, spaces and . , @ _ : / + - are supported'}), 400
+            if not self.adb.is_connected():
+                return jsonify({'success': False, 'error': 'No device connected'}), 400
+            result = self.adb.shell_command('input text ' + text.replace(' ', '%s'))
+            return jsonify({'success': bool(result.success)})
 
         @self.app.route('/logout')
         def logout():

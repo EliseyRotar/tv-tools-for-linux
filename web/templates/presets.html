@@ -1,0 +1,69 @@
+{% extends "base.html" %}
+{% block title %}App presets - TV Tools for Linux{% endblock %}
+{% block content %}
+<div class="row">
+    <div class="col-lg-4 mb-3"><div class="card"><div class="card-header"><i class="bi bi-collection"></i> New preset</div><div class="card-body">
+        <form id="presetForm">
+            <div class="mb-3"><label class="form-label">Name</label><input class="form-control" id="name" maxlength="60" required></div>
+            <div class="mb-3"><label class="form-label">Action</label>
+                <select class="form-select" id="action"><option value="disable">Disable</option><option value="enable">Enable</option><option value="uninstall">Uninstall (user)</option></select></div>
+            <div class="mb-3"><label class="form-label">Packages (one per line)</label>
+                <textarea class="form-control" id="packages" rows="6" placeholder="com.example.app" required></textarea></div>
+            <div class="alert d-none" id="msg"></div>
+            <button class="btn btn-primary w-100" type="submit">Save preset</button>
+        </form></div></div></div>
+    <div class="col-lg-8"><div class="card"><div class="card-header">Presets</div><div class="card-body" id="list"></div></div></div>
+</div>
+{% endblock %}
+{% block extra_js %}
+<script>
+
+function el(tag, text, cls) {
+    const e = document.createElement(tag);
+    if (text !== undefined && text !== null) e.textContent = text;
+    if (cls) e.className = cls;
+    return e;
+}
+async function postJson(url, body) {
+    const r = await fetch(url, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body || {})});
+    return r.json().catch(() => ({success: false, error: 'Bad response'}));
+}
+
+async function load() {
+    const data = await (await fetch('/api/presets')).json();
+    const list = document.getElementById('list');
+    list.innerHTML = '';
+    if (!(data.presets || []).length) list.appendChild(el('p', 'No presets yet', 'text-muted'));
+    (data.presets || []).forEach(p => {
+        const card = el('div', null, 'border rounded p-3 mb-3');
+        card.appendChild(el('h6', p.name + ' (' + p.action + ', ' + p.packages.length + ' packages)'));
+        card.appendChild(el('pre', p.packages.join('\n'), 'small mb-2'));
+        const out = el('div', null, 'small mb-2');
+        const apply = el('button', 'Apply to connected device', 'btn btn-sm btn-primary me-2');
+        apply.addEventListener('click', async () => {
+            if (!confirm('Run "' + p.action + '" on ' + p.packages.length + ' packages?')) return;
+            apply.disabled = true;
+            const r = await postJson('/api/presets/apply', {id: p.id});
+            apply.disabled = false;
+            out.textContent = r.success ? r.results.map(x => (x.ok ? 'OK  ' : 'FAIL ') + x.package).join('\n') : (r.error || 'Failed');
+            out.style.whiteSpace = 'pre-wrap';
+        });
+        const del = el('button', 'Delete', 'btn btn-sm btn-outline-danger');
+        del.addEventListener('click', async () => { await postJson('/api/presets/delete', {id: p.id}); load(); });
+        card.appendChild(apply); card.appendChild(del); card.appendChild(out);
+        list.appendChild(card);
+    });
+}
+document.getElementById('presetForm').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const packages = document.getElementById('packages').value.split('\n').map(s => s.trim()).filter(Boolean);
+    const r = await postJson('/api/presets', {name: document.getElementById('name').value, action: document.getElementById('action').value, packages});
+    const msg = document.getElementById('msg');
+    msg.textContent = r.success ? 'Saved' : (r.error || 'Failed');
+    msg.className = 'alert alert-' + (r.success ? 'success' : 'danger');
+    if (r.success) document.getElementById('presetForm').reset();
+    load();
+});
+load();
+</script>
+{% endblock %}

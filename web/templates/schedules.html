@@ -1,0 +1,73 @@
+{% extends "base.html" %}
+{% block title %}Schedules - TV Tools for Linux{% endblock %}
+{% block content %}
+<div class="row">
+    <div class="col-lg-4 mb-3"><div class="card"><div class="card-header"><i class="bi bi-clock"></i> New schedule</div><div class="card-body">
+        <form id="scheduleForm">
+            <div class="mb-3"><label class="form-label">Action</label><select class="form-select" id="action"></select></div>
+            <div class="mb-3"><label class="form-label">Time</label><input type="time" class="form-control" id="time" required></div>
+            <div class="mb-3"><label class="form-label d-block">Days (none selected = every day)</label>
+                <div id="days"></div></div>
+            <div class="alert d-none" id="msg"></div>
+            <button class="btn btn-primary w-100" type="submit">Add</button>
+        </form></div></div></div>
+    <div class="col-lg-8"><div class="card"><div class="card-header">Schedules</div><div class="card-body">
+        <p class="text-muted small">Runs on the connected device. Wake uses Wake-on-LAN when the TV's MAC address is known.</p>
+        <table class="table align-middle"><thead><tr><th>Action</th><th>Time</th><th>Days</th><th></th></tr></thead><tbody id="rows"></tbody></table>
+    </div></div></div>
+</div>
+{% endblock %}
+{% block extra_js %}
+<script>
+
+function el(tag, text, cls) {
+    const e = document.createElement(tag);
+    if (text !== undefined && text !== null) e.textContent = text;
+    if (cls) e.className = cls;
+    return e;
+}
+async function postJson(url, body) {
+    const r = await fetch(url, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body || {})});
+    return r.json().catch(() => ({success: false, error: 'Bad response'}));
+}
+
+const DAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+let ACTIONS = {};
+const daysBox = document.getElementById('days');
+DAYS.forEach((d, i) => {
+    const label = el('label', null, 'me-2');
+    const box = el('input', null, 'form-check-input me-1');
+    box.type = 'checkbox'; box.value = i;
+    label.appendChild(box); label.appendChild(document.createTextNode(d));
+    daysBox.appendChild(label);
+});
+async function load() {
+    const data = await (await fetch('/api/schedules')).json();
+    ACTIONS = data.actions || {};
+    const select = document.getElementById('action');
+    if (!select.options.length) Object.entries(ACTIONS).forEach(([k, v]) => { const o = el('option', v); o.value = k; select.appendChild(o); });
+    const rows = document.getElementById('rows');
+    rows.innerHTML = '';
+    (data.schedules || []).forEach(s => {
+        const tr = document.createElement('tr');
+        tr.appendChild(el('td', ACTIONS[s.action] || s.action));
+        tr.appendChild(el('td', s.time));
+        tr.appendChild(el('td', (s.days && s.days.length) ? s.days.map(d => DAYS[d]).join(', ') : 'Every day'));
+        const td = document.createElement('td');
+        const del = el('button', 'Delete', 'btn btn-sm btn-outline-danger');
+        del.addEventListener('click', async () => { await postJson('/api/schedules/delete', {id: s.id}); load(); });
+        td.appendChild(del); tr.appendChild(td); rows.appendChild(tr);
+    });
+}
+document.getElementById('scheduleForm').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const days = [...daysBox.querySelectorAll('input:checked')].map(i => parseInt(i.value));
+    const r = await postJson('/api/schedules', {action: document.getElementById('action').value, time: document.getElementById('time').value, days});
+    const msg = document.getElementById('msg');
+    msg.textContent = r.success ? 'Added' : (r.error || 'Failed');
+    msg.className = 'alert alert-' + (r.success ? 'success' : 'danger');
+    load();
+});
+load();
+</script>
+{% endblock %}
