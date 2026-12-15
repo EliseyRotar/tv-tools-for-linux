@@ -387,7 +387,7 @@ class WebServer:
             return render_template('login.html')
         
         @self.app.route('/account')
-        def account():
+        def tvt_account():
             if not self.is_authenticated():
                 return redirect(url_for('login'))
             return render_template('account.html',
@@ -397,7 +397,7 @@ class WebServer:
                                  env_managed=self._credentials_from_env())
 
         @self.app.route('/api/account/password', methods=['POST'])
-        def change_password():
+        def tvt_change_password():
             if not self.is_authenticated():
                 return jsonify({'success': False, 'error': 'Unauthorized'}), 401
 
@@ -439,19 +439,19 @@ class WebServer:
             return jsonify({'success': True})
 
         @self.app.route('/diagnostics')
-        def diagnostics_page():
+        def tvt_diagnostics_page():
             if not self.is_authenticated():
                 return redirect(url_for('login'))
             return render_template('diagnostics.html', version=VERSION, author=AUTHOR)
 
         @self.app.route('/api/diagnostics')
-        def run_diagnostics():
+        def tvt_run_diagnostics():
             if not self.is_authenticated():
                 return jsonify({'success': False, 'error': 'Unauthorized'}), 401
             return jsonify({'success': True, 'checks': self._run_diagnostics()})
 
         @self.app.route('/api/devices/wake', methods=['POST'])
-        def wake_device():
+        def tvt_wake_device():
             if not self.is_authenticated():
                 return jsonify({'success': False, 'error': 'Unauthorized'}), 401
             device_id = (request.get_json() or {}).get('device_id')
@@ -554,14 +554,14 @@ class WebServer:
                 }), 404
         
         @self.app.route('/api/devices/saved')
-        def get_saved_devices():
+        def tvt_get_saved_devices():
             if not self.is_authenticated():
                 return jsonify({'success': False, 'error': 'Unauthorized'}), 401
             data = self._load_saved_devices()
             return jsonify({'success': True, 'devices': data['devices'], 'last': data.get('last')})
 
         @self.app.route('/api/devices/saved/forget', methods=['POST'])
-        def forget_saved_device():
+        def tvt_forget_saved_device():
             if not self.is_authenticated():
                 return jsonify({'success': False, 'error': 'Unauthorized'}), 401
             device_id = (request.get_json() or {}).get('device_id')
@@ -573,7 +573,7 @@ class WebServer:
             return jsonify({'success': True})
 
         @self.app.route('/api/devices/auto-connect', methods=['POST'])
-        def auto_connect_device():
+        def tvt_auto_connect_device():
             if not self.is_authenticated():
                 return jsonify({'success': False, 'error': 'Unauthorized'}), 401
             current = session.get('current_device')
