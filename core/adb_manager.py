@@ -49,21 +49,6 @@ class ADBManager:
         except (subprocess.TimeoutExpired, subprocess.SubprocessError):
             return None
 
-    def kill_server(self) -> bool:
-        if not self.check_adb_installed():
-            return False
-
-        try:
-            result = subprocess.run(
-                [self.adb_path, 'kill-server'],
-                capture_output=True,
-                text=True,
-                timeout=10
-            )
-            return result.returncode == 0
-        except (subprocess.TimeoutExpired, subprocess.SubprocessError):
-            return False
-
     def start_server(self) -> bool:
         if not self.check_adb_installed():
             return False
