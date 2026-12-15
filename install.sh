@@ -5,6 +5,7 @@
 #   ./install.sh --port 8080     Web UI port (skips the prompt; default: 5000)
 #   ./install.sh --no-service    skip the Web UI systemd user service
 #   ./install.sh --uninstall     remove service, venv, launcher, desktop entry (keeps data-home/)
+#   ./install.sh --update        git pull, then re-install keeping the current port and host
 
 set -e
 
@@ -28,6 +29,7 @@ PORT="5000"
 PORT_SET=0
 DO_SERVICE=1
 DO_UNINSTALL=0
+DO_UPDATE=0
 
 GREEN='\033[0;32m'
 RED='\033[0;31m'
@@ -41,6 +43,7 @@ while [ $# -gt 0 ]; do
         --port) PORT="${2:?--port needs a value}"; PORT_SET=1; shift ;;
         --no-service) DO_SERVICE=0 ;;
         --uninstall) DO_UNINSTALL=1 ;;
+        --update) DO_UPDATE=1 ;;
         -h|--help) sed -n '2,8p' "$0"; exit 0 ;;
         *) echo -e "  ${RED}✗${NC} Unknown option: $1"; exit 1 ;;
     esac
@@ -143,6 +146,24 @@ install_scrcpy() {
     fi
     ln -sfn "$name" "$TOOLS_DIR/scrcpy"
 }
+
+if [ "$DO_UPDATE" -eq 1 ]; then
+    echo -e "${CYAN}Updating from git...${NC}"
+    if [ -d "$APP_DIR/.git" ] && command -v git &> /dev/null; then
+        git -C "$APP_DIR" pull --ff-only || { echo -e "  ${RED}✗${NC} git pull failed (local changes or diverged branch?)"; exit 1; }
+        echo -e "  ${GREEN}✓${NC} Source updated"
+    else
+        echo -e "  ${RED}✗${NC} Not a git checkout; cannot update"
+        exit 1
+    fi
+    if [ -f "$UNIT_FILE" ]; then
+        prev_port="$(sed -n 's/.*--port \([0-9]\+\).*/\1/p' "$UNIT_FILE" | head -n1)"
+        prev_host="$(sed -n 's/.*--host \([0-9.]\+\).*/\1/p' "$UNIT_FILE" | head -n1)"
+        if [ "$PORT_SET" -eq 0 ] && [ -n "$prev_port" ]; then PORT="$prev_port"; PORT_SET=1; fi
+        if [ "$HOST" = "127.0.0.1" ] && [ -n "$prev_host" ]; then HOST="$prev_host"; fi
+    fi
+    echo ""
+fi
 
 [ "$DO_SERVICE" -eq 1 ] && choose_port
 echo ""
