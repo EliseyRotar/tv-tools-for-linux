@@ -63,6 +63,14 @@
                             <i class="bi bi-circle-fill text-danger"></i> Not Connected
                         </span>
                     </li>
+                    <li class="nav-item dropdown">
+                        <a class="nav-link dropdown-toggle" href="#" id="deviceSwitcher" role="button" data-bs-toggle="dropdown" aria-expanded="false">
+                            <i class="bi bi-tv"></i> <span id="deviceSwitcherLabel">Devices</span>
+                        </a>
+                        <ul class="dropdown-menu dropdown-menu-end" id="deviceSwitcherMenu">
+                            <li><span class="dropdown-item-text text-muted">Loading...</span></li>
+                        </ul>
+                    </li>
                     <li class="nav-item">
                         <a class="nav-link" href="/account"><i class="bi bi-person-lock"></i> Account</a>
                     </li>
@@ -86,6 +94,7 @@
     <script src="{{ url_for('static', filename='js/api.js') }}"></script>
     <script src="{{ url_for('static', filename='js/theme.js') }}"></script>
     <script src="{{ url_for('static', filename='js/main.js') }}"></script>
+    <script src="{{ url_for('static', filename='js/device-switcher.js') }}"></script>
     
     {% block extra_js %}{% endblock %}
 </body>
