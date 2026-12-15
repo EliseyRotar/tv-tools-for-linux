@@ -78,3 +78,7 @@ Android TV Tools - Aux Files/
 
 # Cache directories
 .cache/
+tools/
+data-home/
+tv-tools-venv/
+run.sh

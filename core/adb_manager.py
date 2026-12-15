@@ -1,4 +1,5 @@
 import subprocess
+import time
 import shutil
 import re
 from typing import Optional, Tuple
@@ -48,21 +49,6 @@ class ADBManager:
         except (subprocess.TimeoutExpired, subprocess.SubprocessError):
             return None
 
-    def kill_server(self) -> bool:
-        if not self.check_adb_installed():
-            return False
-
-        try:
-            result = subprocess.run(
-                [self.adb_path, 'kill-server'],
-                capture_output=True,
-                text=True,
-                timeout=10
-            )
-            return result.returncode == 0
-        except (subprocess.TimeoutExpired, subprocess.SubprocessError):
-            return False
-
     def start_server(self) -> bool:
         if not self.check_adb_installed():
             return False
@@ -88,7 +74,6 @@ class ADBManager:
         if not self._validate_port(port):
             return False, f"Invalid port: {port}"
 
-        self.kill_server()
         self.start_server()
 
         try:
@@ -144,18 +129,22 @@ class ADBManager:
         if not self.check_adb_installed():
             return False
 
-        try:
-            result = subprocess.run(
-                [self.adb_path, 'get-state'],
-                capture_output=True,
-                text=True,
-                timeout=5
-            )
+        cmd = [self.adb_path]
+        if self.connected_device:
+            cmd += ['-s', self.connected_device]
+        cmd.append('get-state')
 
-            return result.returncode == 0 and 'device' in result.stdout.lower()
-
-        except (subprocess.TimeoutExpired, subprocess.SubprocessError):
-            return False
+        for attempt in range(3):
+            try:
+                result = subprocess.run(cmd, capture_output=True, text=True, timeout=10)
+                if result.returncode == 0 and result.stdout.strip() == 'device':
+                    return True
+                print(f"is_connected attempt {attempt + 1}: rc={result.returncode} "
+                      f"out={result.stdout.strip()!r} err={result.stderr.strip()!r}", flush=True)
+            except (subprocess.TimeoutExpired, subprocess.SubprocessError) as e:
+                print(f"is_connected attempt {attempt + 1}: {e!r}", flush=True)
+            time.sleep(0.5)
+        return False
 
     def execute_command(self, cmd: list, timeout: Optional[int] = None) -> CommandResult:
         if not self.check_adb_installed():
@@ -205,9 +194,11 @@ class ADBManager:
         return self.execute_command(['shell', sanitized_cmd], timeout=timeout)
 
     def get_device_property(self, prop: str) -> Optional[str]:
-        result = self.shell_command(f'getprop {prop}')
-        if result.success:
-            return result.output.strip()
+        for attempt in range(3):
+            result = self.shell_command(f'getprop {prop}')
+            if result.success and result.output.strip():
+                return result.output.strip()
+            time.sleep(1)
         return None
 
     def push_file(self, local_path: str, remote_path: str, timeout: Optional[int] = None) -> Tuple[bool, str]:
@@ -285,7 +276,10 @@ class ADBManager:
         return all(0 <= int(octet) <= 255 for octet in octets)
 
     def _validate_port(self, port: int) -> bool:
-        return 1 <= port <= 65535
+        try:
+            return 1 <= int(port) <= 65535
+        except (TypeError, ValueError):
+            return False
 
     def _sanitize_shell_input(self, input_str: str) -> str:
         # Commands are passed to subprocess with shell=False, so there is no

@@ -1,0 +1,70 @@
+{% extends "base.html" %}
+{% block title %}Remote - TV Tools for Linux{% endblock %}
+{% block content %}
+<div class="row justify-content-center">
+    <div class="col-12 col-md-6 col-lg-4">
+        <div class="card"><div class="card-header"><i class="bi bi-dpad"></i> Remote</div>
+        <div class="card-body">
+            <div class="row g-2 text-center mb-2">
+                <div class="col-4"><button class="btn btn-outline-danger btn-lg w-100" data-key="power"><i class="bi bi-power"></i></button></div>
+                <div class="col-4"><button class="btn btn-outline-secondary btn-lg w-100" data-key="wake"><i class="bi bi-sun"></i></button></div>
+                <div class="col-4"><button class="btn btn-outline-secondary btn-lg w-100" data-key="mute"><i class="bi bi-volume-mute"></i></button></div>
+            </div>
+            <div class="row g-2 text-center mb-2">
+                <div class="col-4"></div>
+                <div class="col-4"><button class="btn btn-primary btn-lg w-100" style="min-height:4rem" data-key="up"><i class="bi bi-chevron-up"></i></button></div>
+                <div class="col-4"></div>
+                <div class="col-4"><button class="btn btn-primary btn-lg w-100" style="min-height:4rem" data-key="left"><i class="bi bi-chevron-left"></i></button></div>
+                <div class="col-4"><button class="btn btn-success btn-lg w-100" style="min-height:4rem" data-key="ok">OK</button></div>
+                <div class="col-4"><button class="btn btn-primary btn-lg w-100" style="min-height:4rem" data-key="right"><i class="bi bi-chevron-right"></i></button></div>
+                <div class="col-4"></div>
+                <div class="col-4"><button class="btn btn-primary btn-lg w-100" style="min-height:4rem" data-key="down"><i class="bi bi-chevron-down"></i></button></div>
+                <div class="col-4"></div>
+            </div>
+            <div class="row g-2 text-center mb-2">
+                <div class="col-4"><button class="btn btn-secondary btn-lg w-100" data-key="back"><i class="bi bi-arrow-left"></i></button></div>
+                <div class="col-4"><button class="btn btn-secondary btn-lg w-100" data-key="home"><i class="bi bi-house"></i></button></div>
+                <div class="col-4"><button class="btn btn-secondary btn-lg w-100" data-key="menu"><i class="bi bi-list"></i></button></div>
+            </div>
+            <div class="row g-2 text-center mb-3">
+                <div class="col-4"><button class="btn btn-outline-secondary btn-lg w-100" data-key="voldown"><i class="bi bi-volume-down"></i></button></div>
+                <div class="col-4"><button class="btn btn-outline-secondary btn-lg w-100" data-key="playpause"><i class="bi bi-play-pause"></i></button></div>
+                <div class="col-4"><button class="btn btn-outline-secondary btn-lg w-100" data-key="volup"><i class="bi bi-volume-up"></i></button></div>
+            </div>
+            <form id="textForm" class="input-group">
+                <input type="text" class="form-control" id="textInput" maxlength="200" placeholder="Type on the TV">
+                <button class="btn btn-primary" type="submit">Send</button>
+            </form>
+            <div class="small mt-2 text-muted" id="remoteStatus"></div>
+        </div></div>
+    </div>
+</div>
+{% endblock %}
+{% block extra_js %}
+<script>
+
+function el(tag, text, cls) {
+    const e = document.createElement(tag);
+    if (text !== undefined && text !== null) e.textContent = text;
+    if (cls) e.className = cls;
+    return e;
+}
+async function postJson(url, body) {
+    const r = await fetch(url, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body || {})});
+    return r.json().catch(() => ({success: false, error: 'Bad response'}));
+}
+
+const statusBox = document.getElementById('remoteStatus');
+document.querySelectorAll('[data-key]').forEach(btn => btn.addEventListener('click', async () => {
+    const r = await postJson('/api/remote-pad/key', {key: btn.dataset.key});
+    statusBox.textContent = r.success ? '' : (r.error || 'Failed');
+}));
+document.getElementById('textForm').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const input = document.getElementById('textInput');
+    const r = await postJson('/api/remote-pad/text', {text: input.value});
+    statusBox.textContent = r.success ? '' : (r.error || 'Failed');
+    if (r.success) input.value = '';
+});
+</script>
+{% endblock %}

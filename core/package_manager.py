@@ -124,10 +124,11 @@ class PackageManager:
             if 'system/app' in dump_output or 'system/priv-app' in dump_output:
                 is_system = True
 
-            if 'enabled=' in dump_output:
-                enabled_match = re.search(r'enabled=(\d+)', dump_output)
-                if enabled_match:
-                    is_enabled = enabled_match.group(1) != '2'
+            enabled_match = (re.search(r'User 0:[^\n]*\benabled=(\d+)', dump_output)
+                             or re.search(r'enabled=(\d+)', dump_output))
+            if enabled_match:
+                # 2 = disabled, 3 = disabled by user (pm disable-user)
+                is_enabled = enabled_match.group(1) not in ('2', '3')
 
             apk_path_match = re.search(r'codePath=([^\s]+)', dump_output)
             if apk_path_match:
@@ -403,7 +404,11 @@ class PackageManager:
 
             display_name = package_info.label if package_info.label else package_name
 
-            if package_info.is_enabled:
+            dis = self.adb.shell_command('pm list packages -d')
+            still_disabled = bool(dis and dis.success and
+                                  f'package:{package_name}' in [l.strip() for l in dis.output.splitlines()])
+
+            if package_info.is_enabled and not still_disabled:
                 print(f"{Colors.WARNING}⚠ {display_name} is already enabled{Colors.ENDC}")
                 return True
 

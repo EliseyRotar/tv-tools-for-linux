@@ -1,0 +1,113 @@
+{% extends "base.html" %}
+{% block title %}Account - TV Tools for Linux{% endblock %}
+{% block content %}
+<div class="row justify-content-center">
+    <div class="col-md-6 col-lg-4">
+        <div class="card">
+            <div class="card-header"><i class="bi bi-person-lock"></i> Change password</div>
+            <div class="card-body">
+                <p class="text-muted">Signed in as <strong>{{ username }}</strong></p>
+                {% if env_managed %}
+                <div class="alert alert-warning">
+                    The login is set by the <code>TVTOOLS_WEB_USER</code> and <code>TVTOOLS_WEB_PASSWORD</code>
+                    environment variables, so it cannot be changed here.
+                </div>
+                {% endif %}
+                <form id="passwordForm">
+                    <div class="mb-3">
+                        <label class="form-label" for="currentPassword">Current password</label>
+                        <input type="password" class="form-control" id="currentPassword" autocomplete="current-password" required {{ 'disabled' if env_managed }}>
+                    </div>
+                    <div class="mb-3">
+                        <label class="form-label" for="newPassword">New password (6+ characters)</label>
+                        <input type="password" class="form-control" id="newPassword" autocomplete="new-password" minlength="6" required {{ 'disabled' if env_managed }}>
+                    </div>
+                    <div class="mb-3">
+                        <label class="form-label" for="confirmPassword">Repeat new password</label>
+                        <input type="password" class="form-control" id="confirmPassword" autocomplete="new-password" minlength="6" required {{ 'disabled' if env_managed }}>
+                    </div>
+                    <div class="alert d-none" id="passwordAlert"></div>
+                    <button type="submit" class="btn btn-primary w-100" {{ 'disabled' if env_managed }}>
+                        <i class="bi bi-check-lg"></i> Change password
+                    </button>
+                </form>
+            </div>
+        </div>
+    </div>
+</div>
+{% if is_local and not env_managed %}
+<div class="row justify-content-center mt-3">
+    <div class="col-md-6 col-lg-4">
+        <div class="card">
+            <div class="card-header"><i class="bi bi-arrow-counterclockwise"></i> Reset password (this computer only)</div>
+            <div class="card-body">
+                <p class="text-muted small">Use this if you forgot the password. No current password is needed because you are on the machine running the service. Leave the field empty to generate a random password.</p>
+                <input type="text" class="form-control mb-2" id="resetPassword" placeholder="New password (optional, 6+ characters)" autocomplete="off">
+                <div class="alert d-none" id="resetAlert"></div>
+                <button type="button" class="btn btn-warning w-100" id="resetBtn"><i class="bi bi-arrow-counterclockwise"></i> Reset password</button>
+            </div>
+        </div>
+    </div>
+</div>
+{% endif %}
+{% endblock %}
+{% block extra_js %}
+<script>
+document.getElementById('passwordForm').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const alertBox = document.getElementById('passwordAlert');
+    const show = (text, kind) => {
+        alertBox.textContent = text;
+        alertBox.className = 'alert alert-' + kind;
+    };
+    const current = document.getElementById('currentPassword').value;
+    const next = document.getElementById('newPassword').value;
+    if (next !== document.getElementById('confirmPassword').value) {
+        show('The new passwords do not match', 'danger');
+        return;
+    }
+    try {
+        const response = await fetch('/api/account/password', {
+            method: 'POST',
+            headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({current_password: current, new_password: next})
+        });
+        const data = await response.json();
+        if (data.success) {
+            show('Password changed.', 'success');
+            document.getElementById('passwordForm').reset();
+        } else {
+            show(data.error || 'Could not change password', 'danger');
+        }
+    } catch (err) {
+        show('Network error. Please try again.', 'danger');
+    }
+});
+const resetBtn = document.getElementById('resetBtn');
+if (resetBtn) {
+    resetBtn.addEventListener('click', async () => {
+        if (!confirm('Reset the Web UI password?')) return;
+        const box = document.getElementById('resetAlert');
+        try {
+            const r = await fetch('/api/account/reset-local', {
+                method: 'POST',
+                headers: {'Content-Type': 'application/json'},
+                body: JSON.stringify({new_password: document.getElementById('resetPassword').value})
+            });
+            const d = await r.json();
+            if (d.success) {
+                box.textContent = d.password ? ('New password for ' + d.username + ': ' + d.password + ' (shown once)') : 'Password changed.';
+                box.className = 'alert alert-success';
+                document.getElementById('resetPassword').value = '';
+            } else {
+                box.textContent = d.error || 'Reset failed';
+                box.className = 'alert alert-danger';
+            }
+        } catch (err) {
+            box.textContent = 'Network error. Please try again.';
+            box.className = 'alert alert-danger';
+        }
+    });
+}
+</script>
+{% endblock %}

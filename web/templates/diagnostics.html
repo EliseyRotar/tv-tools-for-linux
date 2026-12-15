@@ -1,0 +1,51 @@
+{% extends "base.html" %}
+{% block title %}Diagnostics - TV Tools for Linux{% endblock %}
+{% block content %}
+<div class="card">
+    <div class="card-header d-flex justify-content-between align-items-center">
+        <span><i class="bi bi-heart-pulse"></i> Diagnostics</span>
+        <button class="btn btn-sm btn-primary" id="runChecks"><i class="bi bi-arrow-repeat"></i> Run checks</button>
+    </div>
+    <div class="card-body">
+        <table class="table align-middle">
+            <thead><tr><th style="width:3rem"></th><th>Check</th><th>Result</th><th>Suggestion</th></tr></thead>
+            <tbody id="checkRows"><tr><td colspan="4" class="text-muted">Running...</td></tr></tbody>
+        </table>
+    </div>
+</div>
+{% endblock %}
+{% block extra_js %}
+<script>
+const ICONS = {ok: ['bi-check-circle-fill', 'text-success'], warn: ['bi-exclamation-triangle-fill', 'text-warning'], fail: ['bi-x-circle-fill', 'text-danger']};
+async function runChecks() {
+    const body = document.getElementById('checkRows');
+    const button = document.getElementById('runChecks');
+    button.disabled = true;
+    body.innerHTML = '<tr><td colspan="4" class="text-muted">Running...</td></tr>';
+    try {
+        const response = await fetch('/api/diagnostics');
+        const data = await response.json();
+        body.innerHTML = '';
+        (data.checks || []).forEach(c => {
+            const tr = document.createElement('tr');
+            const icon = document.createElement('i');
+            const [cls, color] = ICONS[c.status] || ICONS.warn;
+            icon.className = 'bi ' + cls + ' ' + color;
+            const cells = [document.createElement('td'), document.createElement('td'), document.createElement('td'), document.createElement('td')];
+            cells[0].appendChild(icon);
+            cells[1].textContent = c.name;
+            cells[2].textContent = c.detail;
+            cells[3].textContent = c.hint || '';
+            cells.forEach(td => tr.appendChild(td));
+            body.appendChild(tr);
+        });
+    } catch (err) {
+        body.innerHTML = '<tr><td colspan="4" class="text-danger">Could not run diagnostics</td></tr>';
+    } finally {
+        button.disabled = false;
+    }
+}
+document.getElementById('runChecks').addEventListener('click', runChecks);
+runChecks();
+</script>
+{% endblock %}

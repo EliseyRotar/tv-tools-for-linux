@@ -9,6 +9,7 @@ from flask import Flask, render_template, jsonify, request, session, redirect, u
 from werkzeug.security import generate_password_hash, check_password_hash
 import os
 import secrets
+import time
 import json
 from datetime import datetime, timedelta
 from collections import deque
@@ -143,6 +144,342 @@ class WebServer:
         
         self.setup_routes()
         
+    def _saved_devices_path(self):
+        return self.config_dir / 'saved_devices.json'
+
+    def _load_saved_devices(self):
+        try:
+            with open(self._saved_devices_path()) as f:
+                data = json.load(f)
+            if isinstance(data, dict) and isinstance(data.get('devices'), list):
+                return data
+        except (OSError, ValueError):
+            pass
+        return {'last': None, 'devices': []}
+
+    def _write_saved_devices(self, data):
+        self.config_dir.mkdir(parents=True, exist_ok=True)
+        path = self._saved_devices_path()
+        tmp = path.with_suffix('.tmp')
+        with open(tmp, 'w') as f:
+            json.dump(data, f, indent=2)
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, path)
+
+    def _remember_device(self, info):
+        data = self._load_saved_devices()
+        did = info['device_id']
+        self._wanted_device = (info['ip_address'], int(info['port']))
+        name = f"{info.get('manufacturer', '')} {info.get('model', '')}".strip()
+        entry = {
+            'device_id': did,
+            'ip_address': info['ip_address'],
+            'port': info['port'],
+            'name': name,
+            'mac': self._lookup_mac(info['ip_address']) or next((d.get('mac') for d in data['devices'] if d.get('device_id') == did and d.get('mac')), None),
+            'last_connected': datetime.now().isoformat(),
+        }
+        data['devices'] = [entry] + [d for d in data['devices'] if d.get('device_id') != did]
+        data['last'] = did
+        try:
+            self._write_saved_devices(data)
+        except OSError as e:
+            print(f"Could not save device list: {e!r}", flush=True)
+
+    def _register_device(self, ip_address, port):
+        device_id = f'{ip_address}:{port}'
+        info = {
+            'device_id': device_id,
+            'ip_address': ip_address,
+            'port': port,
+            'manufacturer': self.adb.get_device_property('ro.product.manufacturer') or 'Unknown',
+            'model': self.adb.get_device_property('ro.product.model') or 'Unknown',
+            'android_version': self.adb.get_device_property('ro.build.version.release') or 'Unknown',
+            'connected_at': datetime.now().isoformat(),
+        }
+        self.connected_devices[device_id] = info
+        session['current_device'] = device_id
+        self._remember_device(info)
+        return info
+
+    def _lookup_mac(self, ip):
+        try:
+            with open('/proc/net/arp') as f:
+                for line in f.read().splitlines()[1:]:
+                    parts = line.split()
+                    if len(parts) >= 4 and parts[0] == ip and parts[3] != '00:00:00:00:00:00':
+                        return parts[3].lower()
+        except OSError:
+            pass
+        return None
+
+    def _send_wol(self, mac):
+        import socket
+        raw = bytes.fromhex(mac.replace(':', '').replace('-', ''))
+        packet = b'\xff' * 6 + raw * 16
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+            sock.sendto(packet, ('255.255.255.255', 9))
+
+    def _start_reconnect_thread(self):
+        if getattr(self, '_reconnect_started', False):
+            return
+        self._reconnect_started = True
+        import threading
+        threading.Thread(target=self._reconnect_loop, daemon=True).start()
+        threading.Thread(target=self._scheduler_loop, daemon=True).start()
+
+    def _run_diagnostics(self):
+        import shutil
+        import socket
+        import subprocess
+        checks = []
+
+        def add(name, status, detail, hint=''):
+            checks.append({'name': name, 'status': status, 'detail': detail, 'hint': hint})
+
+        def run(cmd, timeout=8):
+            try:
+                r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+                return r.returncode, (r.stdout or r.stderr).strip()
+            except (OSError, subprocess.SubprocessError) as e:
+                return -1, str(e)
+
+        adb_path = getattr(self.adb, 'adb_path', None) or shutil.which('adb')
+        if adb_path:
+            rc, out = run([adb_path, 'version'])
+            add('ADB binary', 'ok' if rc == 0 else 'fail', (out.splitlines() or [adb_path])[0] if out else adb_path,
+                '' if rc == 0 else 'Reinstall android-tools / adb')
+            rc, out = run([adb_path, 'devices', '-l'])
+            lines = [l for l in out.splitlines()[1:] if l.strip() and not l.startswith('*')]
+            add('ADB devices', 'ok' if any(' device' in l for l in lines) else 'warn',
+                '; '.join(l.split(' product:')[0] for l in lines) or 'none listed',
+                'Connect a device from the Dashboard' if not lines else '')
+        else:
+            add('ADB binary', 'fail', 'adb not found in PATH', 'Install adb (android-tools)')
+
+        target = getattr(self, '_wanted_device', None)
+        if not target:
+            data = self._load_saved_devices()
+            last = next((d for d in data['devices'] if d.get('device_id') == data.get('last')), None)
+            if last:
+                target = (last['ip_address'], int(last.get('port') or 5555))
+        if target:
+            try:
+                with socket.create_connection(target, timeout=3):
+                    add('TV reachable', 'ok', f'{target[0]}:{target[1]} accepts connections')
+            except OSError as e:
+                add('TV reachable', 'fail', f'{target[0]}:{target[1]} - {e}',
+                    'Wake the TV and check that Network debugging is on')
+        else:
+            add('TV reachable', 'warn', 'No device saved yet')
+
+        try:
+            connected = self.adb.is_connected()
+        except Exception as e:
+            connected = False
+        add('Active connection', 'ok' if connected else 'warn', 'connected' if connected else 'not connected')
+
+        scrcpy = shutil.which('scrcpy')
+        if scrcpy:
+            rc, out = run([scrcpy, '--version'])
+            add('scrcpy', 'ok' if rc == 0 else 'warn', f"{scrcpy} - {(out.splitlines() or [''])[0]}")
+        else:
+            add('scrcpy', 'warn', 'not found in PATH', 'Re-run ./install.sh to download it')
+
+        display = os.environ.get('WAYLAND_DISPLAY') or os.environ.get('DISPLAY')
+        if display:
+            add('Display for scrcpy', 'ok', f'{display}')
+        else:
+            add('Display for scrcpy', 'warn', 'DISPLAY / WAYLAND_DISPLAY not set in the service',
+                'Run: systemctl --user import-environment DISPLAY WAYLAND_DISPLAY XAUTHORITY && systemctl --user restart tv-tools-web')
+
+        add('Auto-reconnect', 'ok' if getattr(self, '_reconnect_started', False) else 'warn',
+            f'watching {target[0]}:{target[1]}' if getattr(self, '_wanted_device', None) else 'idle (no active device)')
+        writable = os.access(self.config_dir, os.W_OK) if self.config_dir.exists() else False
+        add('Config folder', 'ok' if writable else 'fail', str(self.config_dir))
+        return checks
+
+    SCHEDULE_ACTIONS = {
+        'wake': 'Wake the TV',
+        'sleep': 'Put the TV to sleep',
+        'reboot': 'Reboot the TV',
+        'clear_caches': 'Clear app caches',
+        'screenshot': 'Take a screenshot',
+    }
+    REMOTE_KEYS = {
+        'up': 19, 'down': 20, 'left': 21, 'right': 22, 'ok': 23, 'back': 4, 'home': 3, 'menu': 82,
+        'playpause': 85, 'mute': 164, 'volup': 24, 'voldown': 25, 'power': 26, 'wake': 224,
+    }
+
+    def _read_store(self, name, default):
+        try:
+            with open(self.config_dir / name) as f:
+                return json.load(f)
+        except (OSError, ValueError):
+            return default
+
+    def _write_store(self, name, data):
+        self.config_dir.mkdir(parents=True, exist_ok=True)
+        path = self.config_dir / name
+        tmp = path.with_suffix('.tmp')
+        with open(tmp, 'w') as f:
+            json.dump(data, f, indent=2)
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, path)
+
+    def _notify(self, title, body):
+        if os.environ.get('TVTOOLS_NOTIFY', '1') == '0':
+            return
+        import shutil
+        import subprocess
+        exe = shutil.which('notify-send')
+        if not exe:
+            return
+        try:
+            subprocess.run([exe, '--app-name=TV Tools', title, body], timeout=5)
+        except (OSError, subprocess.SubprocessError):
+            pass
+
+    def _run_scheduled(self, item):
+        action = item.get('action')
+        try:
+            if action == 'wake':
+                data = self._load_saved_devices()
+                dev = next((d for d in data['devices'] if d.get('device_id') == (item.get('device_id') or data.get('last'))), None)
+                if dev and dev.get('mac'):
+                    self._send_wol(dev['mac'])
+                    time.sleep(10)
+                    if not self.adb.is_connected():
+                        self.adb.connect(dev['ip_address'], int(dev.get('port') or 5555))
+                if self.adb.is_connected():
+                    self.adb.shell_command('input keyevent 224')
+            elif not self.adb.is_connected():
+                print(f"Schedule {item.get('id')} ({action}) skipped: no device connected", flush=True)
+                return
+            elif action == 'sleep':
+                self.adb.shell_command('input keyevent 223')
+            elif action == 'reboot':
+                self.adb.shell_command('reboot')
+            elif action == 'clear_caches':
+                self.adb.shell_command('pm trim-caches 999G')
+            elif action == 'screenshot':
+                if not self.file_transfer:
+                    self.file_transfer = FileTransfer(self.adb, self.logger)
+                self.file_transfer.take_screenshot()
+            print(f"Schedule {item.get('id')} ({action}) done", flush=True)
+        except Exception as e:
+            print(f"Schedule {item.get('id')} ({action}) failed: {e!r}", flush=True)
+
+    def _scheduler_loop(self):
+        last_run = {}
+        while True:
+            time.sleep(20)
+            try:
+                now = datetime.now()
+                stamp = now.strftime('%Y-%m-%d %H:%M')
+                for item in self._read_store('schedules.json', []):
+                    if not item.get('enabled', True) or item.get('time') != now.strftime('%H:%M'):
+                        continue
+                    days = item.get('days') or []
+                    if days and now.weekday() not in days:
+                        continue
+                    if last_run.get(item.get('id')) == stamp:
+                        continue
+                    last_run[item.get('id')] = stamp
+                    self._run_scheduled(item)
+            except Exception as e:
+                print(f"Scheduler error: {e!r}", flush=True)
+
+    def _reconnect_loop(self):
+        was_online = None
+        low_alerted = False
+        last_storage_check = 0
+        while True:
+            time.sleep(15)
+            try:
+                wanted = getattr(self, '_wanted_device', None)
+                if not wanted:
+                    was_online = None
+                    continue
+                online = self.adb.is_connected()
+                if not online:
+                    online, message = self.adb.connect(wanted[0], wanted[1])
+                    print(f"Auto-reconnect to {wanted[0]}:{wanted[1]}: {'ok' if online else message}", flush=True)
+                if was_online is True and not online:
+                    self._notify('TV went offline', f'{wanted[0]}:{wanted[1]} is not responding')
+                elif was_online is False and online:
+                    self._notify('TV is back online', f'{wanted[0]}:{wanted[1]} reconnected')
+                was_online = bool(online)
+                if online and time.time() - last_storage_check > 600:
+                    last_storage_check = time.time()
+                    monitor = self.system_monitor or SystemMonitor(self.adb)
+                    part = monitor.pick_data_partition(monitor.get_storage_info())
+                    if part:
+                        pct = float(str(part.get('use_percent', '0')).rstrip('%'))
+                        if pct >= 90 and not low_alerted:
+                            low_alerted = True
+                            self._notify('TV storage almost full', f"{part.get('mounted')} is {pct:.0f}% full")
+                        elif pct < 85:
+                            low_alerted = False
+            except Exception as e:
+                print(f"Auto-reconnect error: {e!r}", flush=True)
+
+    def _quick_connected(self):
+        import subprocess
+        cmd = [getattr(self.adb, 'adb_path', None) or 'adb']
+        serial = getattr(self.adb, 'connected_device', None)
+        if serial:
+            cmd += ['-s', serial]
+        cmd.append('get-state')
+        try:
+            r = subprocess.run(cmd, capture_output=True, text=True, timeout=4)
+            return r.returncode == 0 and r.stdout.strip() == 'device'
+        except (OSError, subprocess.SubprocessError):
+            return False
+
+    def _launch_scrcpy(self):
+        import shutil
+        import subprocess
+        proc = getattr(self, '_scrcpy_proc', None)
+        if proc and proc.poll() is None:
+            return True, 'scrcpy is already running'
+        exe = shutil.which('scrcpy')
+        if not exe:
+            local = Path(__file__).parent / 'tools' / 'scrcpy' / 'scrcpy'
+            exe = str(local) if local.exists() else None
+        if not exe:
+            return False, 'scrcpy not found. Re-run ./install.sh'
+
+        cmd = [exe]
+        serial = getattr(self.adb, 'connected_device', None)
+        if serial:
+            cmd += ['-s', serial]
+        extra = os.environ.get('TVTOOLS_SCRCPY_ARGS')
+        if extra is None:
+            cmd += ['--max-size=1280', '--video-bit-rate=6M', '--max-fps=30', '--no-audio']
+        else:
+            cmd += extra.split()
+
+        env = os.environ.copy()
+        if not env.get('WAYLAND_DISPLAY') and not env.get('DISPLAY'):
+            runtime = f'/run/user/{os.getuid()}'
+            if os.path.exists(f'{runtime}/wayland-0'):
+                env['XDG_RUNTIME_DIR'] = runtime
+                env['WAYLAND_DISPLAY'] = 'wayland-0'
+            else:
+                env['DISPLAY'] = ':0'
+
+        self.config_dir.mkdir(parents=True, exist_ok=True)
+        log_path = self.config_dir / 'scrcpy.log'
+        with open(log_path, 'w') as log:
+            self._scrcpy_proc = subprocess.Popen(cmd, stdout=log, stderr=log, env=env, start_new_session=True)
+        time.sleep(2)
+        if self._scrcpy_proc.poll() is not None:
+            tail = ' '.join(log_path.read_text(errors='replace').strip().splitlines()[-3:])
+            return False, f'scrcpy exited: {tail or "no output"}'
+        return True, 'scrcpy started'
+
     def setup_routes(self):
         
         @self.app.route('/')
@@ -218,6 +555,266 @@ class WebServer:
             
             return render_template('login.html')
         
+        @self.app.route('/account')
+        def tvt_account():
+            if not self.is_authenticated():
+                return redirect(url_for('login'))
+            return render_template('account.html',
+                                 version=VERSION,
+                                 author=AUTHOR,
+                                 username=self._username,
+                                 env_managed=self._credentials_from_env(),
+                                 is_local=(request.remote_addr in ('127.0.0.1', '::1')
+                                           and not request.headers.get('X-Forwarded-For')))
+
+        @self.app.route('/api/account/password', methods=['POST'])
+        def tvt_change_password():
+            if not self.is_authenticated():
+                return jsonify({'success': False, 'error': 'Unauthorized'}), 401
+
+            if self._credentials_from_env():
+                return jsonify({'success': False,
+                                'error': 'Credentials are set by TVTOOLS_WEB_USER / TVTOOLS_WEB_PASSWORD. Change them in the service environment instead.'}), 409
+
+            now = time.time()
+            failures = [t for t in getattr(self, '_pw_failures', []) if now - t < 300]
+            self._pw_failures = failures
+            if len(failures) >= 5:
+                return jsonify({'success': False, 'error': 'Too many failed attempts. Try again in a few minutes.'}), 429
+
+            data = request.get_json() or {}
+            current = data.get('current_password') or ''
+            new = data.get('new_password') or ''
+
+            if not check_password_hash(self._password_hash, current):
+                self._pw_failures.append(now)
+                return jsonify({'success': False, 'error': 'Current password is incorrect'}), 403
+            if len(new) < 6:
+                return jsonify({'success': False, 'error': 'New password must be at least 6 characters'}), 400
+            if new == current:
+                return jsonify({'success': False, 'error': 'New password must be different'}), 400
+
+            new_hash = generate_password_hash(new)
+            cred_file = self.config_dir / 'web_credentials.json'
+            try:
+                cred_file.parent.mkdir(parents=True, exist_ok=True)
+                tmp = cred_file.with_suffix('.tmp')
+                tmp.write_text(json.dumps({'username': self._username, 'password_hash': new_hash}))
+                os.chmod(tmp, 0o600)
+                os.replace(tmp, cred_file)
+            except OSError as e:
+                return jsonify({'success': False, 'error': f'Could not save password: {e}'}), 500
+
+            self._password_hash = new_hash
+            self._pw_failures = []
+            return jsonify({'success': True})
+
+        @self.app.route('/api/account/reset-local', methods=['POST'])
+        def tvt_reset_password_local():
+            if not self.is_authenticated():
+                return jsonify({'success': False, 'error': 'Unauthorized'}), 401
+            if request.remote_addr not in ('127.0.0.1', '::1') or request.headers.get('X-Forwarded-For'):
+                return jsonify({'success': False, 'error': 'Reset is only allowed from this computer'}), 403
+            if self._credentials_from_env():
+                return jsonify({'success': False, 'error': 'Credentials are set by environment variables'}), 409
+            data = request.get_json(silent=True) or {}
+            typed = (data.get('new_password') or '').strip()
+            new = typed or secrets.token_urlsafe(9)
+            if len(new) < 6:
+                return jsonify({'success': False, 'error': 'New password must be at least 6 characters'}), 400
+            new_hash = generate_password_hash(new)
+            cred_file = self.config_dir / 'web_credentials.json'
+            try:
+                cred_file.parent.mkdir(parents=True, exist_ok=True)
+                tmp = cred_file.with_suffix('.tmp')
+                tmp.write_text(json.dumps({'username': self._username, 'password_hash': new_hash}))
+                os.chmod(tmp, 0o600)
+                os.replace(tmp, cred_file)
+            except OSError as e:
+                return jsonify({'success': False, 'error': f'Could not save password: {e}'}), 500
+            self._password_hash = new_hash
+            self._pw_failures = []
+            return jsonify({'success': True, 'username': self._username,
+                            'password': new if not typed else None})
+
+        @self.app.route('/diagnostics')
+        def tvt_diagnostics_page():
+            if not self.is_authenticated():
+                return redirect(url_for('login'))
+            return render_template('diagnostics.html', version=VERSION, author=AUTHOR)
+
+        @self.app.route('/api/diagnostics')
+        def tvt_run_diagnostics():
+            if not self.is_authenticated():
+                return jsonify({'success': False, 'error': 'Unauthorized'}), 401
+            return jsonify({'success': True, 'checks': self._run_diagnostics()})
+
+        @self.app.route('/api/devices/wake', methods=['POST'])
+        def tvt_wake_device():
+            if not self.is_authenticated():
+                return jsonify({'success': False, 'error': 'Unauthorized'}), 401
+            device_id = (request.get_json() or {}).get('device_id')
+            dev = next((d for d in self._load_saved_devices()['devices'] if d.get('device_id') == device_id), None)
+            done = []
+            if dev and dev.get('mac'):
+                try:
+                    self._send_wol(dev['mac'])
+                    done.append('Wake-on-LAN packet sent')
+                except OSError as e:
+                    done.append(f'Wake-on-LAN failed: {e}')
+            if self.adb.is_connected():
+                self.adb.shell_command('input keyevent 224')
+                done.append('Wake key sent')
+            if not done:
+                return jsonify({'success': False, 'error': 'No MAC address known yet and the device is not connected'}), 400
+            return jsonify({'success': True, 'message': '; '.join(done)})
+
+        @self.app.route('/schedules')
+        def tvt_schedules_page():
+            if not self.is_authenticated():
+                return redirect(url_for('login'))
+            return render_template('schedules.html', version=VERSION, author=AUTHOR)
+
+        @self.app.route('/api/schedules')
+        def tvt_list_schedules():
+            if not self.is_authenticated():
+                return jsonify({'success': False, 'error': 'Unauthorized'}), 401
+            return jsonify({'success': True, 'schedules': self._read_store('schedules.json', []),
+                            'actions': self.SCHEDULE_ACTIONS})
+
+        @self.app.route('/api/schedules', methods=['POST'])
+        def tvt_add_schedule():
+            if not self.is_authenticated():
+                return jsonify({'success': False, 'error': 'Unauthorized'}), 401
+            import re as _re
+            data = request.get_json() or {}
+            action = data.get('action')
+            at = data.get('time') or ''
+            days = data.get('days') or []
+            if action not in self.SCHEDULE_ACTIONS:
+                return jsonify({'success': False, 'error': 'Unknown action'}), 400
+            if not _re.match(r'^([01]\d|2[0-3]):[0-5]\d$', at):
+                return jsonify({'success': False, 'error': 'Time must be HH:MM'}), 400
+            if not isinstance(days, list) or any(not isinstance(d, int) or not 0 <= d <= 6 for d in days):
+                return jsonify({'success': False, 'error': 'Invalid days'}), 400
+            items = self._read_store('schedules.json', [])
+            items.append({'id': secrets.token_hex(4), 'action': action, 'time': at, 'days': sorted(set(days)), 'enabled': True})
+            self._write_store('schedules.json', items)
+            return jsonify({'success': True})
+
+        @self.app.route('/api/schedules/delete', methods=['POST'])
+        def tvt_delete_schedule():
+            if not self.is_authenticated():
+                return jsonify({'success': False, 'error': 'Unauthorized'}), 401
+            sid = (request.get_json() or {}).get('id')
+            items = [i for i in self._read_store('schedules.json', []) if i.get('id') != sid]
+            self._write_store('schedules.json', items)
+            return jsonify({'success': True})
+
+        @self.app.route('/presets')
+        def tvt_presets_page():
+            if not self.is_authenticated():
+                return redirect(url_for('login'))
+            return render_template('presets.html', version=VERSION, author=AUTHOR)
+
+        @self.app.route('/api/presets')
+        def tvt_list_presets():
+            if not self.is_authenticated():
+                return jsonify({'success': False, 'error': 'Unauthorized'}), 401
+            return jsonify({'success': True, 'presets': self._read_store('presets.json', [])})
+
+        @self.app.route('/api/presets', methods=['POST'])
+        def tvt_add_preset():
+            if not self.is_authenticated():
+                return jsonify({'success': False, 'error': 'Unauthorized'}), 401
+            import re as _re
+            data = request.get_json() or {}
+            name = (data.get('name') or '').strip()[:60]
+            action = data.get('action')
+            packages = [p.strip() for p in (data.get('packages') or []) if p.strip()]
+            if not name or action not in ('disable', 'enable', 'uninstall') or not packages:
+                return jsonify({'success': False, 'error': 'Name, action and at least one package are required'}), 400
+            if any(not _re.match(r'^[A-Za-z0-9_.]+$', p) for p in packages):
+                return jsonify({'success': False, 'error': 'Invalid package name'}), 400
+            items = self._read_store('presets.json', [])
+            items.append({'id': secrets.token_hex(4), 'name': name, 'action': action, 'packages': packages})
+            self._write_store('presets.json', items)
+            return jsonify({'success': True})
+
+        @self.app.route('/api/presets/delete', methods=['POST'])
+        def tvt_delete_preset():
+            if not self.is_authenticated():
+                return jsonify({'success': False, 'error': 'Unauthorized'}), 401
+            pid = (request.get_json() or {}).get('id')
+            self._write_store('presets.json', [p for p in self._read_store('presets.json', []) if p.get('id') != pid])
+            return jsonify({'success': True})
+
+        @self.app.route('/api/presets/apply', methods=['POST'])
+        def tvt_apply_preset():
+            if not self.is_authenticated():
+                return jsonify({'success': False, 'error': 'Unauthorized'}), 401
+            if not self.adb.is_connected():
+                return jsonify({'success': False, 'error': 'No device connected'}), 400
+            pid = (request.get_json() or {}).get('id')
+            preset = next((p for p in self._read_store('presets.json', []) if p.get('id') == pid), None)
+            if not preset:
+                return jsonify({'success': False, 'error': 'Preset not found'}), 404
+            if not self.package_manager:
+                self.package_manager = PackageManager(self.adb)
+            results = []
+            for pkg in preset['packages']:
+                try:
+                    if preset['action'] == 'disable':
+                        ok = self.package_manager.disable_package(pkg)
+                    elif preset['action'] == 'enable':
+                        ok = self.package_manager.enable_package(pkg)
+                    else:
+                        ok = self.package_manager.uninstall_package(pkg, system_app=False)
+                except Exception:
+                    ok = False
+                results.append({'package': pkg, 'ok': bool(ok)})
+            return jsonify({'success': True, 'results': results})
+
+        @self.app.route('/remote')
+        def tvt_remote_page():
+            if not self.is_authenticated():
+                return redirect(url_for('login'))
+            return render_template('remote.html', version=VERSION, author=AUTHOR)
+
+        @self.app.route('/api/remote-pad/key', methods=['POST'])
+        def tvt_remote_key():
+            if not self.is_authenticated():
+                return jsonify({'success': False, 'error': 'Unauthorized'}), 401
+            code = self.REMOTE_KEYS.get((request.get_json() or {}).get('key'))
+            if code is None:
+                return jsonify({'success': False, 'error': 'Unknown key'}), 400
+            if not self.adb.is_connected():
+                return jsonify({'success': False, 'error': 'No device connected'}), 400
+            result = self.adb.shell_command(f'input keyevent {code}')
+            return jsonify({'success': bool(result.success)})
+
+        @self.app.route('/api/remote-pad/text', methods=['POST'])
+        def tvt_remote_text():
+            if not self.is_authenticated():
+                return jsonify({'success': False, 'error': 'Unauthorized'}), 401
+            import re as _re
+            text = (request.get_json() or {}).get('text') or ''
+            if not _re.match(r'^[A-Za-z0-9 .,@_:/+-]{1,200}$', text):
+                return jsonify({'success': False, 'error': 'Only letters, digits, spaces and . , @ _ : / + - are supported'}), 400
+            if not self.adb.is_connected():
+                return jsonify({'success': False, 'error': 'No device connected'}), 400
+            result = self.adb.shell_command('input text ' + text.replace(' ', '%s'))
+            return jsonify({'success': bool(result.success)})
+
+        @self.app.route('/api/navbar/scrcpy', methods=['POST'])
+        def tvt_navbar_scrcpy():
+            if not self.is_authenticated():
+                return jsonify({'success': False, 'error': 'Unauthorized'}), 401
+            if not self._quick_connected():
+                return jsonify({'success': False, 'error': 'No device connected'}), 400
+            ok, message = self._launch_scrcpy()
+            return jsonify({'success': ok, 'message': message, 'error': None if ok else message}), (200 if ok else 500)
+
         @self.app.route('/logout')
         def logout():
             session.clear()
@@ -230,7 +827,7 @@ class WebServer:
             
             data = request.get_json()
             ip_address = data.get('ip_address')
-            port = data.get('port', 5555)
+            port = int(data.get('port') or 5555)
             
             if not ip_address:
                 return jsonify({'success': False, 'error': 'IP address required'}), 400
@@ -258,6 +855,7 @@ class WebServer:
                 session['current_device'] = device_id
                 
                 self.logger.log_device_connection(ip_address, {'manufacturer': manufacturer, 'model': model})
+                self._remember_device(device_info)
                 
                 return jsonify({
                     'success': True,
@@ -276,6 +874,7 @@ class WebServer:
                 return jsonify({'success': False, 'error': 'Unauthorized'}), 401
             
             device_id = session.get('current_device')
+            self._wanted_device = None
             if device_id and device_id in self.connected_devices:
                 del self.connected_devices[device_id]
                 session.pop('current_device', None)
@@ -289,6 +888,8 @@ class WebServer:
             
             device_id = session.get('current_device')
             if device_id and device_id in self.connected_devices:
+                if not self._quick_connected():
+                    return jsonify({'success': False, 'error': 'Device offline'}), 404
                 return jsonify({
                     'success': True,
                     'device': self.connected_devices[device_id]
@@ -299,6 +900,42 @@ class WebServer:
                     'error': 'No device connected'
                 }), 404
         
+        @self.app.route('/api/devices/saved')
+        def tvt_get_saved_devices():
+            if not self.is_authenticated():
+                return jsonify({'success': False, 'error': 'Unauthorized'}), 401
+            data = self._load_saved_devices()
+            return jsonify({'success': True, 'devices': data['devices'], 'last': data.get('last')})
+
+        @self.app.route('/api/devices/saved/forget', methods=['POST'])
+        def tvt_forget_saved_device():
+            if not self.is_authenticated():
+                return jsonify({'success': False, 'error': 'Unauthorized'}), 401
+            device_id = (request.get_json() or {}).get('device_id')
+            data = self._load_saved_devices()
+            data['devices'] = [d for d in data['devices'] if d.get('device_id') != device_id]
+            if data.get('last') == device_id:
+                data['last'] = None
+            self._write_saved_devices(data)
+            return jsonify({'success': True})
+
+        @self.app.route('/api/devices/auto-connect', methods=['POST'])
+        def tvt_auto_connect_device():
+            if not self.is_authenticated():
+                return jsonify({'success': False, 'error': 'Unauthorized'}), 401
+            current = session.get('current_device')
+            if current and current in self.connected_devices and self.adb.is_connected():
+                return jsonify({'success': True, 'device': self.connected_devices[current]})
+            data = self._load_saved_devices()
+            last = next((d for d in data['devices'] if d.get('device_id') == data.get('last')), None)
+            if not last:
+                return jsonify({'success': False, 'error': 'No saved device'}), 404
+            port = int(last.get('port') or 5555)
+            ok, message = self.adb.connect(last['ip_address'], port)
+            if not ok:
+                return jsonify({'success': False, 'error': 'Connection failed', 'message': message}), 400
+            return jsonify({'success': True, 'device': self._register_device(last['ip_address'], port)})
+
         @self.app.route('/api/monitor/metrics')
         def get_metrics():
             if not self.is_authenticated():
@@ -326,8 +963,7 @@ class WebServer:
                 mem_val = float(memory_info.get('used_percent', 0)) if memory_info else 0
                 storage_val = 0
                 if storage_info:
-                    data_part = next((s for s in storage_info if s.get('mounted') == '/data'), None)
-                    s = data_part or storage_info[0]
+                    s = self.system_monitor.pick_data_partition(storage_info) or storage_info[0]
                     try:
                         storage_val = float(s.get('use_percent', '0').replace('%', ''))
                     except (ValueError, TypeError, AttributeError):
@@ -341,7 +977,8 @@ class WebServer:
                 'metrics': {
                     'cpu': cpu_info,
                     'memory': memory_info,
-                    'storage': storage_info[:3],
+                    'storage': storage_info,
+                    'storage_primary': self.system_monitor.pick_data_partition(storage_info),
                     'battery': battery_info,
                     'processes': processes,
                     'timestamp': datetime.now().isoformat()
@@ -1703,7 +2340,7 @@ class WebServer:
                 return jsonify({'success': False, 'error': 'No device connected'}), 400
             
             data = request.get_json()
-            port = data.get('port', 5555)
+            port = int(data.get('port') or 5555)
             
             if not self.wireless_adb:
                 self.wireless_adb = WirelessADB(self.adb, self.logger)
@@ -2439,6 +3076,9 @@ class WebServer:
             pass
         return username, generate_password_hash(password)
 
+    def _credentials_from_env(self):
+        return bool(os.environ.get('TVTOOLS_WEB_USER') and os.environ.get('TVTOOLS_WEB_PASSWORD'))
+
     def is_authenticated(self):
         # Loopback connections are trusted for local single-user convenience.
         # request.remote_addr is the real TCP peer (no ProxyFix is installed),
@@ -2452,6 +3092,7 @@ class WebServer:
         return username == self._username and check_password_hash(self._password_hash, password)
 
     def run(self, host='127.0.0.1', port=5000, debug=False):
+        self._start_reconnect_thread()
         self.logger.info(f'Starting web server on {host}:{port}')
         print(f'\n🌐 Web UI available at: http://{host}:{port}')
         print(f'📊 Dashboard: http://{host}:{port}/')
@@ -2463,7 +3104,14 @@ class WebServer:
             print('   (set TVTOOLS_WEB_USER / TVTOOLS_WEB_PASSWORD to override)')
         print(f'\nPress Ctrl+C to stop the server\n')
 
-        self.app.run(host=host, port=port, debug=debug, threaded=True)
+        if debug:
+            self.app.run(host=host, port=port, debug=debug, threaded=True)
+        else:
+            try:
+                from waitress import serve
+                serve(self.app, host=host, port=port, threads=8)
+            except ImportError:
+                self.app.run(host=host, port=port, debug=debug, threaded=True)
 
 
 def main():

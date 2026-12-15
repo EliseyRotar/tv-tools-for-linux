@@ -12,20 +12,21 @@ if ! command -v python3 &> /dev/null; then
 fi
 
 echo "✅ Python 3 found: $(python3 --version)"
+PY=python3
+[ -x tv-tools-venv/bin/python ] && PY=tv-tools-venv/bin/python
 echo ""
 
 # Check if Flask is installed
-if python3 -c "import flask" 2>/dev/null; then
+if "$PY" -c "import flask" 2>/dev/null; then
     echo "✅ Flask is installed"
 else
-    echo "⚠️  Flask is not installed"
-    echo "📦 Installing Flask..."
-    pip install Flask Flask-CORS
+    echo "❌ Flask is not installed - run ./install.sh first"
+    exit 1
 fi
 
 echo ""
 echo "🧪 Testing web server compilation..."
-python3 -m py_compile web_server.py
+"$PY" -m py_compile web_server.py
 
 if [ $? -eq 0 ]; then
     echo "✅ Web server compiles successfully"
@@ -35,6 +36,13 @@ else
 fi
 
 echo ""
+if "$PY" -m pytest --version >/dev/null 2>&1; then
+    echo "🧪 Running unit tests..."
+    "$PY" -m pytest -q || { echo "❌ Unit tests failed"; exit 1; }
+else
+    echo "ℹ️  pytest not installed - skipping unit tests (pip install -r requirements-dev.txt)"
+fi
+
 echo "📁 Checking web files..."
 
 # Check if web directory exists

@@ -1,0 +1,26 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python-version: ["3.12", "3.13"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: Install dependencies
+        run: pip install -r requirements-dev.txt
+      - name: Shell syntax
+        run: |
+          for f in install.sh uninstall.sh test_web_ui.sh; do bash -n "$f"; done
+      - name: Compile
+        run: python -m compileall -q core utils models web_server.py android-tv-tools.py
+      - name: Tests
+        run: python -m pytest -q

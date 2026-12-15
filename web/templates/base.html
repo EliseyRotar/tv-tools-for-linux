@@ -47,6 +47,17 @@
                     <li class="nav-item">
                         <a class="nav-link" href="/advanced"><i class="bi bi-gear-wide-connected"></i> Advanced</a>
                     </li>
+                    <li class="nav-item">
+                        <a class="nav-link" href="/diagnostics"><i class="bi bi-heart-pulse"></i> Diagnostics</a>
+                    </li>
+                    <li class="nav-item dropdown">
+                        <a class="nav-link dropdown-toggle" href="#" role="button" data-bs-toggle="dropdown" aria-expanded="false"><i class="bi bi-three-dots"></i> More</a>
+                        <ul class="dropdown-menu">
+                            <li><a class="dropdown-item" href="/remote"><i class="bi bi-dpad me-2"></i>Remote</a></li>
+                            <li><a class="dropdown-item" href="/schedules"><i class="bi bi-clock me-2"></i>Schedules</a></li>
+                            <li><a class="dropdown-item" href="/presets"><i class="bi bi-collection me-2"></i>App presets</a></li>
+                        </ul>
+                    </li>
                 </ul>
 
                 <ul class="navbar-nav">
@@ -55,10 +66,19 @@
                             <i class="bi bi-moon-fill" id="themeIcon"></i>
                         </button>
                     </li>
+                    <li class="nav-item dropdown">
+                        <a class="nav-link dropdown-toggle" href="#" id="deviceStatus" role="button" data-bs-toggle="dropdown" aria-expanded="false"><i class="bi bi-circle-fill text-danger"></i> Not Connected</a>
+                        <ul class="dropdown-menu dropdown-menu-end" id="deviceSwitcherMenu">
+                            <li><span class="dropdown-item-text text-muted">Loading...</span></li>
+                        </ul>
+                    </li>
                     <li class="nav-item">
-                        <span class="navbar-text me-3" id="deviceStatus">
-                            <i class="bi bi-circle-fill text-danger"></i> Not Connected
-                        </span>
+                        <button class="btn btn-sm btn-outline-light me-2 d-none" id="scrcpyBtn" title="Launch scrcpy (screen mirror)">
+                            <i class="bi bi-display"></i>
+                        </button>
+                    </li>
+                    <li class="nav-item">
+                        <a class="nav-link" href="/account"><i class="bi bi-person-lock"></i> Account</a>
                     </li>
                     <li class="nav-item">
                         <a class="nav-link" href="/logout"><i class="bi bi-box-arrow-right"></i> Logout</a>
@@ -80,6 +100,7 @@
     <script src="{{ url_for('static', filename='js/api.js') }}"></script>
     <script src="{{ url_for('static', filename='js/theme.js') }}"></script>
     <script src="{{ url_for('static', filename='js/main.js') }}"></script>
+    <script src="{{ url_for('static', filename='js/device-switcher.js') }}"></script>
     
     {% block extra_js %}{% endblock %}
 </body>
