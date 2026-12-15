@@ -141,6 +141,7 @@ Run it as your normal user; `sudo` is requested only for system packages. Everyt
 | `--lan` | Listen on `0.0.0.0` instead of `127.0.0.1` |
 | `--no-service` | Skip the Web UI service |
 | `--uninstall` | Remove the service, venv, launcher and desktop entry |
+| `--update` | `git pull`, then reinstall; keeps the current port and host |
 
 Then open the Web UI at `http://127.0.0.1:5000` (or the port you chose). The first-run admin password is printed once in the service log:
 
@@ -175,6 +176,23 @@ ADB is detected automatically and installed for you if missing. On first launch 
 
 ---
 
+## Web UI Extras
+
+- **Device switcher:** every page has a device dropdown in the navbar. Devices you connect to are saved, and the Dashboard also lists them with Connect, Forget and Wake buttons.
+- **Auto-connect and auto-reconnect:** the Web UI reconnects to the last device when you open it, and the service retries a dropped connection every 15 seconds until you press Disconnect.
+- **Wake:** the power button next to a saved device sends a Wake-on-LAN packet (the TV's MAC address is learned from the ARP table) and a wake key, then connects. The TV must support Wake-on-LAN.
+- **scrcpy button:** the screen icon in the navbar starts scrcpy for the connected device. It uses `--max-size=1280 --video-bit-rate=6M --max-fps=30 --no-audio` by default; set `TVTOOLS_SCRCPY_ARGS` to change it (an empty value uses scrcpy's defaults). Output is written to `scrcpy.log`.
+- **Account:** change the Web UI password (10+ characters). Not available when `TVTOOLS_WEB_USER` and `TVTOOLS_WEB_PASSWORD` are set.
+- **Diagnostics:** checks ADB, the connection, whether the TV's port is reachable, scrcpy and the display for scrcpy.
+- **More menu:** *Remote* (phone-friendly remote with text entry), *Schedules* (wake, sleep, reboot, clear caches or screenshot at a set time and weekdays) and *App presets* (disable, enable or uninstall a saved list of packages).
+- **Notifications:** desktop notifications (`notify-send`) when the connected TV goes offline or comes back, and when its storage passes 90%. Set `TVTOOLS_NOTIFY=0` to disable.
+
+| Variable | Purpose |
+| --- | --- |
+| `TVTOOLS_WEB_USER` / `TVTOOLS_WEB_PASSWORD` | Fixed Web UI login (overrides the generated one) |
+| `TVTOOLS_SCRCPY_ARGS` | Arguments for the navbar scrcpy button |
+| `TVTOOLS_NOTIFY` | Set to `0` to turn off desktop notifications |
+
 ## Web UI Security
 
 The Web UI is built for safe LAN use:
@@ -187,7 +205,7 @@ The Web UI is built for safe LAN use:
 - Session secret is persisted (sessions survive restarts), cookies are `HttpOnly` + `SameSite=Lax`.
 - Loopback (`127.0.0.1`) connections are trusted for local single-user convenience.
 
-> The bundled server is Flask's development server. For exposure beyond your trusted LAN, place it behind a reverse proxy with TLS. With `--lan` the installer binds to all interfaces, so use it only on a network you trust.
+> The Web UI is served by [waitress](https://docs.pylonsproject.org/projects/waitress/). For exposure beyond your trusted LAN, place it behind a reverse proxy with TLS. With `--lan` the installer binds to all interfaces, so use it only on a network you trust.
 
 ---
 
@@ -234,6 +252,9 @@ Config lives at `~/.android-tv-tools/`. When installed with `install.sh`, `HOME`
 | `device_history.txt` | Connection history |
 | `web_credentials.json` | Hashed Web UI credentials (mode `600`) |
 | `flask_secret.key` | Persisted session secret (mode `600`) |
+| `saved_devices.json` | Saved devices and the last one used |
+| `schedules.json` · `presets.json` | Schedules and app presets |
+| `scrcpy.log` | Output of the last scrcpy launch from the Web UI |
 | `backups/` · `downloads/` | Backup archives and downloaded APKs |
 
 ---
@@ -248,6 +269,8 @@ Config lives at `~/.android-tv-tools/`. When installed with `install.sh`, `HOME`
 | **Web UI shows "Not Connected"** | Connect a device from the Dashboard before using device-specific pages. If it drops later, check `adb devices -l` and wake the TV; it may have gone to sleep |
 | **Web UI not reachable or on the wrong port** | `systemctl --user status tv-tools-web`, then re-run `./install.sh --port <port>` |
 | **Service errors** | `journalctl --user -u tv-tools-web -e` |
+| **Change the Web UI password** | Use *Account* in the navbar |
+| **scrcpy does not open or is slow** | Check *Diagnostics*; the service needs `DISPLAY` or `WAYLAND_DISPLAY`. Tune `TVTOOLS_SCRCPY_ARGS` |
 | **Forgot Web UI password** | Delete `web_credentials.json` (in `~/.android-tv-tools/` or `data-home/.android-tv-tools/`) and restart the service — a new one is generated |
 
 ---
